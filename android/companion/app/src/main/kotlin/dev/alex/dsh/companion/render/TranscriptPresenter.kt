@@ -36,7 +36,9 @@ internal class TranscriptPresenter(
     private val onPresentation: (TranscriptSource, TranscriptPresentationFrame, Boolean) -> Unit,
     private val onFailure: (Exception) -> Unit,
     dispatcher: CoroutineDispatcher = Dispatchers.Default,
-    project: suspend (TranscriptSource, TranscriptPresentationFrame?) -> TranscriptPresentationFrame = { source, previous -> projectTranscript(source, previous) },
+    // The worker is serial (cpuLane), so one cache per presenter is never touched concurrently.
+    private val surfaceCache: RichTranscriptProjection.SurfaceCache = RichTranscriptProjection.SurfaceCache(),
+    project: suspend (TranscriptSource, TranscriptPresentationFrame?) -> TranscriptPresentationFrame = { source, previous -> projectTranscript(source, previous, surfaceCache) },
 ) {
     private val requests = Channel<TranscriptSource>(Channel.CONFLATED)
     private var latest: TranscriptSource? = null
@@ -98,12 +100,14 @@ internal fun presentationCanPublish(computed: TranscriptSource, current: Transcr
         after.unsupportedKinds.containsAll(before.unsupportedKinds)
 }
 
-internal fun projectTranscript(source: TranscriptSource, previous: TranscriptPresentationFrame? = null): TranscriptPresentationFrame {
+internal fun projectTranscript(source: TranscriptSource, previous: TranscriptPresentationFrame? = null,
+                               cache: RichTranscriptProjection.SurfaceCache? = null): TranscriptPresentationFrame {
     val live = source.assembly.live
     val messages = TranscriptPresentation.render(source.records, live, source.showModelContext) +
         if (live != null && (live.extensions.isNotEmpty() || live.unsupportedKinds.isNotEmpty()))
             listOf(UiMessage(Long.MAX_VALUE, MessageRole.NOTICE, "Resposta em curso contém blocos não exibidos nesta versão.")) else emptyList()
-    val rich = RichTranscriptProjection.render(source.records, live, source.showModelContext)
+    val rich = RichTranscriptProjection.render(source.records, live, source.showModelContext, cache,
+        listOf(source.sessionId, source.generation, source.recordsRevision, source.records.size, source.records.lastOrNull()?.seq))
     // Deep equality is done on the worker. Stable prefix objects keep StateFlow/Compose off the expensive comparison path.
     val oldPlain = previous?.messages?.associateBy { it.seq to it.role }.orEmpty()
     val oldRich = previous?.richMessages?.associateBy { it.stableId }.orEmpty()

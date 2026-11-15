@@ -9,7 +9,38 @@ import kotlinx.serialization.json.JsonObject
 object RichTranscriptProjection {
     private data class Call(val seq: Long, val turn: Long?, val tool: ToolPresentation)
 
-    fun render(events: List<SessionEvent>, live: AssistantLive?, showModelContext: Boolean = false): List<RichMessage> {
+    /**
+     * The record-derived surface is the only O(records) part of a streamed token. It depends on the live
+     * attempt only through its (turn, step), which hides the durable placeholder, so one entry per
+     * (records revision, visibility, turn, step) is enough. The owner must pass a key that changes with
+     * every record change; a null cache or key always recomputes.
+     */
+    class SurfaceCache {
+        internal var key: Any? = null
+        internal var base: Base? = null
+    }
+    internal class Base(val surface: Map<Long, RichMessage>, val liveSeq: Long)
+
+    fun render(events: List<SessionEvent>, live: AssistantLive?, showModelContext: Boolean = false,
+               cache: SurfaceCache? = null, recordsKey: Any? = null): List<RichMessage> {
+        val key = if (cache != null && recordsKey != null) listOf(recordsKey, showModelContext, live?.turn, live?.step) else null
+        val base = if (key != null && cache!!.key == key) cache.base!! else base(events, live, showModelContext).also {
+            if (key != null) { cache!!.key = key; cache.base = it }
+        }
+        val surface = LinkedHashMap(base.surface)
+        val liveSeq = base.liveSeq
+        if (live != null) {
+            val blocks = liveBlocks(live)
+            if (blocks.isNotEmpty()) surface[liveSeq] = RichMessage(liveSeq, MessageRole.ASSISTANT, RichJson.literal(blocks), blocks,
+                stableId = "assistant:${live.turn}:${live.step}", streaming = true, sourceSeqs = emptyList(),
+                turn = live.turn, step = live.step, attemptId = live.attemptId, nextIndex = live.nextIndex,
+                usagePreview = live.extensions.mapNotNull { raw -> (raw as? JsonObject)?.takeIf { RichJson.string(it["type"]) == "usage" }?.get("usage") }.lastOrNull()?.let(RichJson::preview),
+                finishReason = live.extensions.mapNotNull { raw -> ((raw as? JsonObject)?.takeIf { RichJson.string(it["type"]) == "finish" }?.get("reason") as? JsonObject)?.let { reason -> RichJson.string(reason["kind"]) } }.lastOrNull())
+        }
+        return ToolTimelineProjection.project(surface.values.sortedBy { it.seq })
+    }
+
+    private fun base(events: List<SessionEvent>, live: AssistantLive?, showModelContext: Boolean): Base {
         val surface = linkedMapOf<Long, RichMessage>()
         val calls = linkedMapOf<String, Call>()
         val rowForCall = mutableMapOf<String, Long>()
@@ -125,15 +156,7 @@ object RichTranscriptProjection {
                 else -> if (event.ignorable) surface[event.seq] = notice(event, "Evento não suportado: ${event.type.take(160)}; inerte")
             }
         }
-        if (live != null) {
-            val blocks = liveBlocks(live)
-            if (blocks.isNotEmpty()) surface[liveSeq] = RichMessage(liveSeq, MessageRole.ASSISTANT, RichJson.literal(blocks), blocks,
-                stableId = "assistant:${live.turn}:${live.step}", streaming = true, sourceSeqs = emptyList(),
-                turn = live.turn, step = live.step, attemptId = live.attemptId, nextIndex = live.nextIndex,
-                usagePreview = live.extensions.mapNotNull { raw -> (raw as? JsonObject)?.takeIf { RichJson.string(it["type"]) == "usage" }?.get("usage") }.lastOrNull()?.let(RichJson::preview),
-                finishReason = live.extensions.mapNotNull { raw -> ((raw as? JsonObject)?.takeIf { RichJson.string(it["type"]) == "finish" }?.get("reason") as? JsonObject)?.let { reason -> RichJson.string(reason["kind"]) } }.lastOrNull())
-        }
-        return ToolTimelineProjection.project(surface.values.sortedBy { it.seq })
+        return Base(surface, liveSeq)
     }
 
     private fun message(event: SessionEvent, role: MessageRole, content: kotlinx.serialization.json.JsonElement?): RichMessage {
