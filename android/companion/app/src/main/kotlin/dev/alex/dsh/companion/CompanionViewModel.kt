@@ -1413,6 +1413,8 @@ class CompanionViewModel(application: Application) : AndroidViewModel(applicatio
                 submissions.acknowledged(proof.chat.id, requestId, epoch, generation)
                 if (epoch == generation) publish()
             } catch (error: Exception) {
+                // The user-facing text below is deliberately coarse; keep the real cause for diagnosis.
+                CompanionLog.e("Send", "send failed (postAttempted=$postAttempted, modelPrepared=$modelPrepared): ${error.javaClass.simpleName}: ${error.message}")
                 if (postAttempted) submissions.interrupted(epoch)
                 failure(error, epoch, if (postAttempted) "Envio sem confirmação. Use Reenviar: o mesmo identificador não duplica a mensagem."
                     else if (!modelPrepared) "Não enviado: verificação da conversa ou escolha global sem confirmação. Atualize o estado antes de tentar novamente."
