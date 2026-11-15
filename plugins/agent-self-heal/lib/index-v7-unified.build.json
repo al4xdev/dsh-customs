@@ -8,7 +8,7 @@
     "plugins/agent-self-heal/persistence.mjs": "a8fa6e06c3dc292f8bc78017f92fa5aeb6159d7931a81052726e673240760716",
     "plugins/agent-self-heal/sanitizer.mjs": "5628efd9ef5fb4898ab0d7d618963d34fc42c0cddcc1972633a546b0e01c42f4",
     "plugins/agent-self-heal/state-schema.mjs": "86d36913af8ade4e335a0914e2f5181adb1c6282b30c1799fe6c0f704e90c989",
-    "plugins/common.mjs": "977fee8b0b311e9dac347d4621eff5093b241f97a13448531b47cc6e0dc17674",
+    "plugins/common.mjs": "65e1f24bcf99e5e2574feabaabf498c8dacf3cd9e444ddc6357faaf001b390f6",
     "plugins/llm-resilience/policy.mjs": "0bac839b6c36663e2ff488c57f89e28f65b43262b6ae4ba5b31399ad2e09ea81",
     "plugins/llm-resilience/recovery-accounting.mjs": "68e9a6667c10f9bc5490d30ac2c6a3540d3a3c330d6e6aecc0ba424611b20d32"
   },
