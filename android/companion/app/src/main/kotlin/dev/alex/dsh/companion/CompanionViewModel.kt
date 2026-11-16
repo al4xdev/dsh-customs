@@ -2555,7 +2555,11 @@ class CompanionViewModel(application: Application) : AndroidViewModel(applicatio
             val result = withContext(Dispatchers.Default) { NativeCodec.rpc(raw, rpcId) }
             currentCoroutineContext().ensureActive()
             if (readOnly && !uiLifecycle.accepts(foreground)) throw CancellationException("app-visibility-changed")
-            if (result is RpcResult.Failure && !allowRefusal) throw IllegalStateException("remote-refusal")
+            if (result is RpcResult.Failure && !allowRefusal) {
+                // Method and public protocol code only; the message and details can carry user text.
+                CompanionLog.e("Rpc", "refused $method: ${result.code}")
+                throw IllegalStateException("remote-refusal")
+            }
             result
         } finally {
             if (readOnly) foregroundReads.remove(owner)

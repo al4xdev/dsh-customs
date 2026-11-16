@@ -117,7 +117,8 @@ export function createAppModelOperations(ctx, hooks) {
   }
   async function barrier(choice, invocationCtx) {
     const owner = boundary(invocationCtx);
-    try { await owner.agentDefaultModel.saveSelection(choice); } catch { throw appModelError('model-save-unconfirmed'); }
+    // The wire code stays coarse by design; the cause goes to the service log (no config values).
+    try { await owner.agentDefaultModel.saveSelection(choice); } catch (error) { console.error(`companion-api: saving the model selection failed: ${error?.name}: ${error?.message}`); throw appModelError('model-save-unconfirmed'); }
     try {
       boundary(invocationCtx);
       const verified = hooks.current();
