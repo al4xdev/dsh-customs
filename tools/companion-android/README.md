@@ -6,7 +6,7 @@ builds and tests in Docker; the host needs only `docker`, `adb`, `jq` and (for e
 
 | Step | Command | What it does |
 | --- | --- | --- |
-| 1. Build + JVM tests | `tools/companion-android/build.sh` | `:protocol:test`, `:app:testDebugUnitTest`, `lintDebug`, debug APK and androidTest APK. `--quick` skips lint. Copies the APK to `.dumps/tasks/dsh-companion-latest.apk`. |
+| 1. Build + JVM tests | `tools/companion-android/build.sh` | `:protocol:test`, `:app:testDebugUnitTest`, `lintDebug`, debug APK and androidTest APK. `--quick` skips lint; `--release` also builds the non-debuggable APK and makes it the copied one. Copies the APK to `.dumps/tasks/dsh-companion-latest.apk`. |
 | 2. UI tests | `tools/companion-android/emulator-test.sh [Class,...]` | Boots a headless API 34 emulator container, runs the Compose tests (the whole `ui` package, or the named classes), prints the failing test list, removes the container. |
 | 3. Install | `tools/companion-android/install.sh [apk]` | `adb install -r --user 0` on the single connected phone (`PHONE_SERIAL` selects one). Keeps data. |
 | 4. Login | `tools/companion-android/login.sh` | Types the private startup link into the text box focused on the phone. |
@@ -50,6 +50,14 @@ The backend (`dsh-companion.service`, user unit, port 3081) writes the link to
 Restarting the service drops in-RAM session state: do it when no conversation is mid-answer.
 `systemctl --user restart dsh-companion.service`; the frontend proxy
 `dsh-mobile-companion.service` (3082) does not need a restart.
+
+## Debug or release
+
+Install the `--release` APK for anything judged by feel. A debuggable app runs with ART
+optimizations off: streaming one long answer measured 42.7% janky frames (50th percentile
+23 ms) in debug against 10.7% (13 ms) in release on the owner's phone, and the jank stopped
+growing with the transcript after the record projection was cached. Both are signed with the
+same pinned key, so switching between them keeps the phone's login.
 
 ## Known test baseline
 
