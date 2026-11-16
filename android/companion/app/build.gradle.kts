@@ -36,6 +36,15 @@ android {
         buildConfigField("String", "COMPANION_PUSH_API_KEY", pushLiteral("apiKey"))
         buildConfigField("String", "COMPANION_PUSH_SENDER_ID", pushLiteral("senderId"))
     }
+    buildTypes {
+        // Not debuggable (a debuggable app runs with ART optimizations off and was the main streaming
+        // jank source), but signed with the pinned debug key so `adb install -r` keeps the login.
+        // R8 stays off: the protocol layer relies on kotlinx.serialization and has no keep rules.
+        release {
+            isMinifyEnabled = false
+            signingConfig = signingConfigs.getByName("debug")
+        }
+    }
     buildFeatures { compose = true; buildConfig = true }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
