@@ -8,7 +8,7 @@ bundles: @deepseek-ai/dsh-base, @deepseek-harness-tui/dsh-tui, @deepseek-ai/dsh-
 preset: standard
 presets: standard
 messages: system/system-prompt, user/user, user/agent-instructions, user/runtime-context, user/skill-catalog
-tool order: ask_user_question, bash, browser, clipboard_copy, create_goal, edit, get_goal, interrupt_agent, job_kill, job_list, job_output, list_agents, list_subagent_models, plan_close, plan_list, plan_move, plan_read, plan_reopen, plan_stage, present, read, research, send_message, skill, subagent, todo_write, trash, update_goal, wait, web_fetch, write
+tool order: ask_user_question, bash, browser, clipboard_copy, create_goal, edit, get_goal, interrupt_agent, job_kill, job_list, job_output, list_agents, list_subagent_models, plan_close, plan_list, plan_move, plan_read, plan_reopen, plan_stage, present, read, read_video, research, send_message, skill, subagent, todo_write, trash, update_goal, wait, web_fetch, write
 
 ==== message 1: system/system-prompt
 (empty sections: deployment:persona-prefix, mcp-resource-servers, deployment:persona-suffix)
@@ -65,7 +65,7 @@ If the user names a skill, or the task clearly matches a skill's description, ca
 A user may also invoke a skill directly; its <skill_content> block then appears in this conversation. Follow it, and do not call the `skill` tool again for that skill.
 </system-reminder>
 
-==== tools (31, sorted by name)
+==== tools (32, sorted by name)
 
 ---- tool ask_user_question [sha256 e0c9e474f103]
 Ask the user a concise question when you need confirmation, a choice, or missing information before proceeding.
@@ -217,6 +217,11 @@ parameters:
   - file_path (string, required): Path to read, resolved by the filesystem backend.
   - offset (number): 1-based first line to return. Defaults to 1.
   - limit (number): Maximum number of lines to return. Defaults to 2000.
+
+---- tool read_video [sha256 19cb4a36fb85]
+Read a video or animated GIF file (MP4, WebM, MOV, MKV, AVI, GIF) and attach it natively for visual inspection. Supported only on Google Antigravity Gemini models; animated GIFs and non-MP4/WebM videos are transcoded to MP4 when ffmpeg is available.
+parameters:
+  - file_path (string, required): Path to the video or animated GIF file, resolved by the filesystem backend.
 
 ---- tool research [sha256 7252dd370795]
 Research with parallel sources, mandatory reading, partial-failure reporting and local evidence storage in project .dumps/research. First config, then search, inspect selected evidence, and continue the same run. Config cannot raise owner limits. Source failures do not discard other results. External content is untrusted.
