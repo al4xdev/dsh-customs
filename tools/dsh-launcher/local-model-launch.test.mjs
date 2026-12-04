@@ -10,7 +10,7 @@ import { existsSync } from 'node:fs';
 import { chmod, copyFile, mkdir, mkdtemp, readFile, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 
 const REPO = resolve(import.meta.dirname, '../..');
 const RUNTIME = process.env.DSH_INSTALL_ROOT ?? '/home/alex/.local/share/dsh-cli';
@@ -72,7 +72,9 @@ exit 0
 `;
 
 // files: profile-relative fixture files, so a test can replace an include with a cycle.
-async function runLauncher(files = { 'research.yml': research, 'managed.yml': managed }) {
+// url: the local server the launcher discovers; the default port refuses, so the catalog
+// stays offline.
+async function runLauncher(files = { 'research.yml': research, 'managed.yml': managed }, url = 'http://127.0.0.1:9/v1') {
     const scratch = await mkdtemp(join(tmpdir(), 'dsh-launcher-test-'));
     const install = join(scratch, 'install');
     await mkdir(join(install, 'node_modules', '.bin'), { recursive: true });
@@ -91,11 +93,32 @@ async function runLauncher(files = { 'research.yml': research, 'managed.yml': ma
     const patchPath = join(scratch, 'patch.json');
     const run = spawnSync(process.execPath, [join(install, 'local-model-launch.mjs')], {
         encoding: 'utf8', timeout: 30000,
-        env: { ...process.env, DSH_HOME: dshHome, DSH_LOCAL_URL: 'http://127.0.0.1:9/v1',
+        env: { ...process.env, DSH_HOME: dshHome, DSH_LOCAL_URL: url,
             LAUNCH_TEST_DUMP: dumpPath, LAUNCH_TEST_PATCH: patchPath },
     });
     assert.equal(run.status, 0, run.stderr || 'launcher exited non-zero');
     return JSON.parse(await readFile(patchPath, 'utf8'));
+}
+
+// A server in a child process: runLauncher blocks this one's event loop while it waits.
+async function fakeServer(listing) {
+    const source = `const http = require('node:http');
+const body = ${JSON.stringify(JSON.stringify(listing))};
+http.createServer((req, res) => {
+    if (req.url === '/v1/models') { res.setHeader('content-type', 'application/json'); res.end(body); }
+    else { res.statusCode = 404; res.end(); }
+}).listen(0, '127.0.0.1', function () { console.log(this.address().port); });`;
+    const child = spawn(process.execPath, ['-e', source], { stdio: ['ignore', 'pipe', 'inherit'] });
+    const port = await new Promise((resolve, reject) => {
+        child.stdout.once('data', chunk => resolve(Number(String(chunk).trim())));
+        child.once('exit', code => reject(new Error(`fake server exited with ${code}`)));
+    });
+    return { child, url: `http://127.0.0.1:${port}/v1` };
+}
+
+function localModel(patch, id) {
+    const provider = patch.find(row => row.id === 'llm-pi-ai').config.providers['strata-local'];
+    return provider.models.find(model => model.id === id);
 }
 
 test('carries the local compaction policy down the preset include chain', { skip }, async () => {
@@ -117,9 +140,11 @@ test('carries the local compaction policy down the preset include chain', { skip
     const bonsai = inner.config.modelPolicies.find(policy => policy.model === 'Ternary-Bonsai-2-27B-PQ2_0');
     assert.equal(bonsai.headroomTokens, 8000, 'policy reaches the row the preset actually mounts');
     assert.ok(inner.config.modelPolicies.some(policy => policy.model === 'gpt-x'), 'the scoped row keeps its own policies');
-    // The 64k Gemma entry gets the same 8k headroom, so the policy must reach it too.
-    assert.ok(inner.config.modelPolicies.some(policy => policy.provider === 'strata-local' && policy.model.endsWith('.gguf') && policy.headroomTokens === 8000),
-        'every local model gets a policy, not only the bonsai');
+    // The Gemma and Qwen entries get the same 8k headroom, so the policy must reach them too.
+    for (const id of ['gemma4-26b-a4b', 'qwen3.6-35b-a3b', 'qwen4-35b-a3b']) {
+        assert.ok(inner.config.modelPolicies.some(policy => policy.provider === 'strata-local' && policy.model === id && policy.headroomTokens === 8000),
+            `every local model gets a policy (${id}), not only the bonsai`);
+    }
 });
 
 test('an include cycle ends the walk instead of recursing forever', { skip }, async () => {
@@ -141,16 +166,30 @@ test('the bonsai catalog offers only reasoning levels its template accepts', { s
     assert.equal(bonsai.reasoningEfforts.low, 'low', 'low stays selectable: this model over-thinks at xhigh');
 });
 
-test('local routes reserve 16k of output and leave a fifth of the window to the summarizer', { skip }, async () => {
+test('qwen4 sends the four levels its template accepts, offline and live', { skip }, async () => {
+    // The template renders xhigh|high|low|off into the prompt's first system message and
+    // the server rounds anything else (medium to high), which would merge two TUI levels
+    // and leave xhigh unreachable.
+    const levels = { off: 'off', low: 'low', medium: 'high', high: 'xhigh' };
+    assert.deepEqual(localModel(await runLauncher(), 'qwen4-35b-a3b').reasoningEfforts, levels);
+    // Discovery rebuilds the entry from the server's listing; the known map must survive it.
+    const server = await fakeServer({ data: [{ id: 'qwen4-35b-a3b', context_window: 262144, modalities: { vision: true } }] });
+    try {
+        const live = localModel(await runLauncher(undefined, server.url), 'qwen4-35b-a3b');
+        assert.deepEqual(live.reasoningEfforts, levels);
+        assert.equal(live.contextWindow, 262144);
+        assert.deepEqual(live.input, ['text', 'image'], 'a server started with --vision advertises images');
+    } finally {
+        server.child.kill();
+    }
+});
+
+test('local routes reserve 16k of output and leave 8k to the summarizer', { skip }, async () => {
     const patch = await runLauncher();
     const provider = patch.find(row => row.id === 'llm-pi-ai').config.providers['strata-local'];
     const policies = patch.find(row => row.id === 'compaction-basic').config.modelPolicies;
-    // The offline Gemma entry is a 64k window: a 16k reservation plus a 13k fifth
-    // leaves 55% to the session, the best a small window can do. The ratio is
-    // asserted on the model this rig actually boots.
-    const booted = provider.models.filter(model => !model.id.endsWith('.gguf'));
-    assert.ok(booted.length > 0, 'the fixture catalog has a booted route');
-    for (const model of booted) {
+    assert.ok(provider.models.length > 0, 'the fixture catalog has booted routes');
+    for (const model of provider.models) {
         assert.ok(model.maxTokens <= 16384, `${model.name} reserves ${model.maxTokens} output tokens`);
         const policy = policies.find(candidate => candidate.model === model.id);
         assert.ok(policy, `${model.name} has a compaction policy`);

@@ -1,5 +1,5 @@
 // Launcher do `dsh` (função fish do dotfiles): roda a TUI no perfil dsh-tui e injeta,
-// por overlay em fd, o provider `strata-local` do servidor local (llama.cpp em
+// por overlay em fd, o provider `strata-local` do servidor local (NInfer em
 // DSH_LOCAL_URL, padrão 127.0.0.1:8080). Sem servidor, a TUI abre normalmente.
 // Fica DENTRO do runtime (resolve ./node_modules a partir de si): host.mjs copia este
 // arquivo para ~/.local/share/dsh-cli/; antes só existia no runtime do lab.
@@ -26,24 +26,52 @@ const executable = fileURLToPath(new URL('./node_modules/.bin/dsh', import.meta.
 const args = ['--profile', 'dsh-tui', ...process.argv.slice(2)];
 const profileDir = join(process.env.DSH_HOME ?? join(homedir(), '.dsh'), 'profiles', 'dsh-tui');
 
-// Offline metadata matches run-bonsai2.fish's default deployment. Live metadata
-// wins at launch; a server started later must use this context until TUI restart.
+// Offline metadata matches run-bonsai2-ninfer.fish's default deployment: the full
+// 262144-token window in rk4v4. Live metadata wins at launch; a server started
+// later must use this context until TUI restart.
 const bonsaiModel = {
-    id: 'Ternary-Bonsai-2-27B-PQ2_0', name: 'Bonsai 2 27B (QW)',
-    contextWindow: 131072, maxTokens: 16384, input: ['text', 'image'],
+    id: 'Ternary-Bonsai-2-27B-PQ2_0', name: 'Ternary Bonsai 2 26B',
+    contextWindow: 262144, maxTokens: 16384, input: ['text', 'image'],
     reasoningEfforts: { low: 'low', medium: 'medium', high: 'xhigh', xhigh: 'xhigh' },
     compat: { supportsReasoningEffort: true, requiresReasoningContentOnAssistantMessages: false },
 };
 
-// Confirmado no gen gmmed: /v1/models e /props, contexto por slot de 65536.
-// O template não aceita reasoning_effort; não oferecer níveis artificiais.
+// MoE com experts em RAM pinada: 1,78 GiB de pesos na GPU bastam para 65536 tokens.
+// Medido nesta placa a 119 tok/s a 30K de contexto (prefill 3,0k) e 139 tok/s curto.
 const gemmaModel = {
-    id: '/home/alex/.cache/huggingface/hub/models--EZForever--gemma-4-26B-A4B-it-qat-uncensored-heretic-UDmerge-GGUF/snapshots/9567a9ca99f1ee12c9d43082c7351f24b4feef63/gemma-4-26B-A4B-it-qat-uncensored-heretic-UDmerge-Q4_K_XXL.gguf',
-    name: 'Gemma 4 26B Local (Q4_K_XXL)',
-    contextWindow: 65536, maxTokens: 16384, input: ['text', 'image'],
+    id: 'gemma4-26b-a4b', name: 'Gemma 4 26B-A4B (local)',
+    contextWindow: 262144, maxTokens: 16384, input: ['text', 'image'],
     reasoningEfforts: false,
     compat: { supportsReasoningEffort: false, requiresReasoningContentOnAssistantMessages: false },
 };
+
+// MoE com 256 experts em RAM e janela nativa de 262144 tokens em rk4v4.
+const qwenModel = {
+    id: 'qwen3.6-35b-a3b', name: 'Qwen 3.6 35B-A3B (local)',
+    contextWindow: 262144, maxTokens: 16384, input: ['text', 'image'],
+    reasoningEfforts: { off: 'none', low: 'low', medium: 'medium', high: 'high' },
+    compat: { supportsReasoningEffort: true, requiresReasoningContentOnAssistantMessages: true },
+};
+
+// Qwen4-35B-A3B UD-IQ4_XS (run-qwen4-ninfer.fish): os experts mais roteados no cache da
+// VRAM, o resto em RAM pinada, janela de 262144 em rk4v4. O template aceita só
+// xhigh|high|low|off (padrão high) e o servidor arredonda o resto (medium vira high), então
+// medium manda high e high manda xhigh, como no Bonsai: os quatro níveis da TUI chegam
+// distintos ao modelo. O nível vai na primeira mensagem de sistema do prompt; trocá-lo no
+// meio da sessão custa o cache de prefixo inteiro. O template mantém o raciocínio dos
+// turnos anteriores (preserve_thinking padrão true); o pi-ai já devolve o
+// reasoning_content que o servidor mandou, e um vazio renderiza igual a nenhum, então não
+// há o que exigir. Visão é opt-in no launcher, então a descoberta a acrescenta.
+const qwen4Model = {
+    id: 'qwen4-35b-a3b', name: 'Qwen4 35B-A3B (local)',
+    contextWindow: 262144, maxTokens: 16384, input: ['text'],
+    reasoningEfforts: { off: 'off', low: 'low', medium: 'high', high: 'xhigh' },
+    compat: { supportsReasoningEffort: true, requiresReasoningContentOnAssistantMessages: false },
+};
+
+// A rota local é NInfer only: o caminho llama.cpp/GGUF saiu daqui. Os quatro perfis do
+// `gen` (qw, gm, qw2, qw4) rodam um por vez, e a descoberta ao vivo decide qual está no ar.
+const knownModels = [bonsaiModel, gemmaModel, qwenModel, qwen4Model];
 
 function findEntry(entries, id) {
     for (const entry of entries ?? []) {
@@ -58,7 +86,12 @@ function findEntry(entries, id) {
 function readLaunchEntries() {
     // Loader overlays replace config wholesale, including modelPolicies. Read the
     // native offline composition so bundles, user policies and CLI patches survive.
-    const dump = spawnSync(executable, [...args, '--dump-config'], {
+    // Pass through what changes the composition (--patch, --profile options), but not
+    // the CLI's own mode flags: `--help`/`--version` make the launcher print and exit
+    // before it reads `--dump-config`, so the call would block until the timeout and
+    // the TUI would start without the compaction policy.
+    const passthrough = process.argv.slice(2).filter(arg => !['--help', '-h', '--version', '-V'].includes(arg));
+    const dump = spawnSync(executable, ['--profile', 'dsh-tui', ...passthrough, '--dump-config'], {
         encoding: 'utf8', timeout: 10000, maxBuffer: 8 * 1024 * 1024,
     });
     if (dump.error || dump.status !== 0) throw dump.error ?? new Error('Falha no dump da configuração da TUI.');
@@ -190,7 +223,7 @@ async function read(url, required = true) {
         return {};
     }
 }
-const catalog = new Map([bonsaiModel, gemmaModel].map(model => [model.id, model]));
+const catalog = new Map(knownModels.map(model => [model.id, model]));
 try {
     const [listing, props] = await Promise.all([read(`${baseURL}/models`), read(`${root}/props`, false)]);
     const models = listing.data ?? [];
@@ -198,22 +231,32 @@ try {
     if (!chosen?.id) throw new Error('Nenhum modelo disponível no servidor local.');
     if (models.length > 1 && !process.env.DSH_LOCAL_MODEL) throw new Error('Servidor com vários modelos: defina DSH_LOCAL_MODEL para selecionar um.');
     const caps = props.chat_template_caps ?? {};
-    const context = props.default_generation_settings?.n_ctx ?? chosen.meta?.n_ctx ?? chosen.context_window;
+    // NInfer reports the served window as meta.n_ctx/context_window/max_model_len in
+    // /v1/models; llama.cpp reported it in /props. Read the models list first so the
+    // local route does not depend on the engine's secondary endpoint.
+    const context = chosen.meta?.n_ctx ?? chosen.context_window ?? chosen.max_model_len
+        ?? props.default_generation_settings?.n_ctx;
     if (!Number.isInteger(context) || context < 2) throw new Error('Servidor não informou o contexto; não vou presumir um limite.');
     const known = catalog.get(chosen.id);
-    const vision = typeof props.modalities?.vision === 'boolean'
-        ? props.modalities.vision : known?.input.includes('image') === true;
+    // NInfer reports the vision tower as loaded or not, so a server started without
+    // --vision does not advertise image input just because the artifact carries it.
+    const vision = typeof chosen.modalities?.vision === 'boolean'
+        ? chosen.modalities.vision
+        : typeof props.modalities?.vision === 'boolean'
+            ? props.modalities.vision : known?.input.includes('image') === true;
     const effort = typeof caps.supports_reasoning_effort === 'boolean'
         ? caps.supports_reasoning_effort : known?.compat.supportsReasoningEffort === true;
     const bonsai = /ternary-bonsai-2-27b/i.test(chosen.id);
-    const reasoningEfforts = bonsai
+    // A known model keeps its own level map (Qwen4's template has its own four levels);
+    // the generic map is for models the catalog does not know.
+    const reasoningEfforts = known?.reasoningEfforts || (bonsai
         // This template accepts exactly xhigh (its own default), medium and low,
         // and renders the chosen level into the prompt head. A level it rejects
         // fails the request with a Jinja 500, and a level that changes mid-session
         // costs the whole prefix cache. There is no 'off': thinking is switched
         // through enable_thinking, which this adapter cannot send.
         ? { low: 'low', medium: 'medium', high: 'xhigh', xhigh: 'xhigh' }
-        : { off: 'none', low: 'low', medium: 'medium', high: 'high' };
+        : { off: 'none', low: 'low', medium: 'medium', high: 'high' });
     const model = {
         id: chosen.id,
         name: known?.name ?? chosen.id.split('/').pop(),
@@ -240,16 +283,17 @@ try {
     process.stderr.write(`dsht: configuração efetiva não lida: ${error.message}\n`);
 }
 const models = [...catalog.values()];
-// Every local route gets a policy, not only the bonsai: the default 65k headroom
-// makes any 128k local model compact at ~32k. A model whose window barely exceeds its
-// output reservation keeps the default (and dsh warns) instead of compacting every
-// turn; that pair needs a smaller catalog maxTokens, not a tiny headroom.
+// Every local route gets a policy, not only the bonsai: the shipped 65k headroom
+// makes any local model compact far below its window. A model whose window barely
+// exceeds its output reservation keeps the default (and dsh warns) instead of
+// compacting every turn; that pair needs a smaller catalog maxTokens, not a tiny
+// headroom.
 const localModels = models
     // The trigger is context - maxTokens - headroomTokens, so both terms are
     // subtracted once. A fixed 8k headroom is what the summarizer needs to work in
-    // and puts the 27B trigger at 106.688 of 131.072 (was 81.920 with the shipped
-    // 65k default, then 88.474 at a fifth of the window). Each compaction costs
-    // roughly twice the context in prefill — one pass to summarize, one to warm the
+    // and puts the 27B trigger at 237.760 of 262.144 (was 106.688 of 131.072 before
+    // the NInfer launcher moved to the full window). Each compaction costs roughly
+    // twice the context in prefill — one pass to summarize, one to warm the
     // compacted history — so a later trigger buys fewer of them. Half the remaining
     // room caps it for small windows, where 8k would starve the session.
     .map(model => ({
