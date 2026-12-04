@@ -18,6 +18,7 @@
         model: deepseek-official/deepseek-flash
         language: en
         naturalTips: false
+        effort: off
     - id: alex-managed-plans
       name: /home/alex/git/my/dsh-customs/plugins/managed-plans/index.mjs
       config:
