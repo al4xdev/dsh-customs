@@ -28,7 +28,7 @@ export function validateForkManifest(manifest) {
   const [tui, ag] = manifest.components;
   assert.equal(tui.repository, 'https://github.com/al4xdev/dsh-TUI.git');
   assert.equal(tui.package, '@deepseek-harness-tui/dsh-tui');
-  assert.equal(tui.version, '0.19.0');
+  assert.equal(tui.version, '0.20.2');
   assert.equal(tui.strategy, 'source-compile');
   assert.deepEqual(tui.submodule, {
     path: 'vendor/dsh-std', repository: 'https://github.com/T-Auto/dsh-std.git',
@@ -197,7 +197,13 @@ export async function buildForks({ sourcesRoot, artifactsRoot, toolchainRoot, sp
     for (const [file, digest] of Object.entries(buildInputHashes)) {
       assert.equal(sha(await readFile(join(source, file))), digest, 'Build configuration changed during compilation');
     }
-    const packed = JSON.parse(await run(npmExecutable, ['pack', '--ignore-scripts', '--json', '--pack-destination', artifacts], packageRoot));
+    const packArgs = ['pack', '--ignore-scripts', '--json', '--pack-destination', artifacts];
+    // Since upstream #1961 the TUI manifest keeps `workspace:*` bundles that npm
+    // cannot install; only its publish wrapper stages physical copies and writes
+    // exact versions for the pack, then restores the checkout.
+    const packed = JSON.parse(component.id === 'tui'
+      ? await run(process.execPath, ['scripts/with-publish-manifest.mjs', npmExecutable, ...packArgs], packageRoot)
+      : await run(npmExecutable, packArgs, packageRoot));
     const pack = Array.isArray(packed) ? packed[0] : packed[component.package];
     assert.equal(pack?.name, component.package, 'Packed identity differs');
     assert.equal(pack.version, component.version);

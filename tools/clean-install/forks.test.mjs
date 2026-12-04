@@ -27,7 +27,7 @@ async function fixture(overrides = {}) {
     if (args[0] === '--version') return { status: 0, stdout: command.endsWith('pnpm') ? '11.21.0\n' : `${overrides.esbuildVersion ?? '0.28.2'}\n` };
     if (args.includes('clone')) {
       const source = args.at(-1), id = source.endsWith('/tui') ? 'tui' : 'antigravity';
-      const metadata = id === 'tui' ? { name: manifest.components[0].package, version: '0.19.0', packageManager: 'pnpm@11.21.0' } : agPackage;
+      const metadata = id === 'tui' ? { name: manifest.components[0].package, version: '0.20.2', packageManager: 'pnpm@11.21.0' } : agPackage;
       await mkdir(join(source, '.git'));
       await mkdir(join(source, 'src'));
       await writeFile(join(source, 'src/index.ts'), id === 'tui' ? 'export const retryPolicies = true;\n' : 'export const v4 = true;\n');
@@ -65,7 +65,7 @@ async function fixture(overrides = {}) {
       await writeFile(args.find(value => value.startsWith('--outfile=')).slice('--outfile='.length), overrides.legacyImport ? 'import "@deepseek-ai/dsh-client-runtime"' : 'compiled V4 host bundle');
       return { status: 0, stdout: '' };
     }
-    if (args[0] === 'pack') {
+    if (args[0] === 'pack' || (args[0] === 'scripts/with-publish-manifest.mjs' && args[2] === 'pack')) {
       const metadata = JSON.parse(await readFile(join(options.cwd, 'package.json'), 'utf8'));
       const destination = args.at(-1), filename = overrides.filename ?? `${destination.endsWith('/tui') ? 'tui' : 'antigravity'}.tgz`;
       if (!filename.includes('/')) await writeFile(join(destination, filename), 'synthetic tarball fixture, not a real build');
@@ -77,9 +77,9 @@ async function fixture(overrides = {}) {
   return { sourcesRoot, artifactsRoot, toolchainRoot, spawn, env: { HOME: join(root, 'isolated-home'), PATH: '/synthetic-only' }, manifest, calls, root };
 }
 
-test('manifest pins the v0.19 TUI rebuild and AGV4 quota-policy forks rather than historical workshop', async () => {
+test('manifest pins the v0.20.2-based TUI fork and AGV4 quota-policy forks rather than historical workshop', async () => {
   const manifest = await loadForkManifest();
-  assert.equal(manifest.components[0].commit, '998b492acc33d5840a897d5254b1e3179a8c22bb');
+  assert.equal(manifest.components[0].commit, 'ddd82acd10788247adf560f688f167aaa3802013');
   assert.equal(manifest.components[1].commit, '7983e26fa8086709e3126b4c795b6ce624ceab1d');
   assert.match(manifest.components[1].qualification, /committed-prebuilt/);
   assert.match(manifest.components[1].qualification, /quota-reset-24h/);
@@ -121,6 +121,9 @@ test('fixture build verifies independent Git pins, compiles TUI and only AG host
   assert.match(result.components.antigravity.qualification, /not rebuilt/);
   assert.equal(result.components.tui.profileActivated, false);
   assert(input.calls.some(call => call.args[0] === 'verify:oauth'));
+  // npm cannot install the TUI's raw workspace:* bundles; only AG packs directly.
+  assert(input.calls.some(call => call.args[0] === 'scripts/with-publish-manifest.mjs' && call.options.cwd.endsWith('/tui')));
+  assert(!input.calls.some(call => call.args[0] === 'pack' && call.options.cwd.endsWith('/tui')));
   assert(!input.calls.some(call => call.args[0] === 'install' && call.options.cwd.endsWith('/antigravity')));
   const compiler = input.calls.find(call => call.args[0] === 'src/index.ts');
   assert(compiler.args.includes('--packages=external'));
