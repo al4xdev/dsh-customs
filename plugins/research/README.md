@@ -4,25 +4,36 @@ Native research orchestrator tool with parallel collection, mandatory reading, p
 
 ## Lifecycle
 
-1. `research({action:"config", config:{sources:["web","reddit","x","hackernews"]}})` creates an immutable snapshot of strategy and reports capabilities.
-2. `research({action:"search", config_id:"…", query:"…"})` executes searches and automatically reads selected results.
-3. `research({action:"inspect", run_id:"…", ref:"…", limit:6000})` retrieves only necessary evidence.
-4. `research({action:"inspect", run_id:"…", ref:"…", section:"comments", limit:6000})` retrieves comments separately.
-5. `research({action:"continue", run_id:"…", query:"more specific follow-up"})` drills deeper using the same budget and deduplication.
+1. `research({action:"search", query:"…", queries:["alternate phrasing", "outra língua"], sources:["web","hackernews"], depth:"standard"})` searches, reads the best results and returns them ranked, each read page with its query-relevant passages.
+2. `research({action:"inspect", run_id:"…", ref:"…", limit:6000})` retrieves the full saved text around a passage; `section:"comments"` returns comments separately.
+3. `research({action:"continue", run_id:"…", query:"more specific follow-up"})` adds a round with the same budget and deduplication.
 
-`config.sources` accepts `web`, `reddit`, `x`, `hackernews`, `grep`, `context7`. Technical sources are opt-in. `context7` requires explicit `library` in search; confirm library identity and version in metadata. `grep` receives code patterns, not universal semantic search; `filters` can specify `repo`, `path`, `language`, `matchCase`, and `useRegexp` to avoid homonyms.
+`action:"config"` still saves a reusable configuration for `config_id`, but a search no longer needs it: `sources` and `depth` go straight into `search`.
 
-**Reddit:** Official read-only API using owner-supplied OAuth tokens; subreddit search/listing, topics, comments, and serial expansion. Without credentials returns `AUTH_REQUIRED`, without silent fallback. See [REDDIT.md](REDDIT.md) for configuration, navigation/cursors, and limits. Real authenticated validation was not performed: credentials were absent during test runs.
+`sources`: `web` (default), `reddit`, `x`, `hackernews`, `grep`, `context7`. `context7` requires `library`; `grep` takes code patterns, with optional `filters` (`repo`, `path`, `language`, `matchCase`, `useRegexp`).
 
-**Other limitations:** X continues using web index and public reads, without guarantee of full threads. HN uses Algolia exclusively for discovery (minimal fields, no highlights) and official Firebase API to fetch individual posts/comments, avoiding the giant tree JSON. Up to two requests per batch, sharing source limit across searches; `maxComments` bounds attempts (default 40, cap 200). A truncated comment or blocked article does not discard the post or valid replies. Comment text is explicit HTML; reported count is HN's `descendants`, not an exhaustive enumeration. Queue is bounded to 1000 and up to 200 pending IDs are preserved in storage; reading/storage remain partial. External search deadline may still interrupt full reads. Browser automation and arbitrary link expansion remain out of scope. Reddit pagination uses `reddit.after`; pending replies can be retrieved via `inspect` with `section:navigation`.
+`depth`: `quick` 6 results and 3 reads per source, `standard` 10 and 5, `deep` 16 and 8, always within the owner ceilings.
+
+## How a search works
+
+- **Discovery** (`engines.mjs`): the profile's `ctx.web` search backend (Google via Antigravity on the owner's profiles; it also returns a model-written summary, stored as a `search_answer`), Brave, DuckDuckGo HTML and Bing RSS run in parallel for every phrasing. Results merge by canonical URL with reciprocal-rank fusion, so pages several engines and phrasings agree on rank first. A hit only Bing or DuckDuckGo returned that shares under a third of the query terms is dropped: anonymous Bing ignores terms freely.
+- **Cost controls**: Google (a Gemini request, ~25 s, counts against Antigravity quota) and Brave run only for the first two phrasings of a `web` search, never for site-restricted community lookups. Keyless engines start requests at least 0.5–1.5 s apart process-wide. Brave links through `/go/v1/` interstitials and blocks an address for minutes after about six requests in a burst, so its hits merge into other engines' URLs by host and title, and an interstitial is fetched only when a Brave-only page is chosen for reading.
+- **Reading**: the top `readsPerSource` hits are read in parallel through `ctx.web.fetch`. Google grounding links (`vertexaisearch.cloud.google.com/grounding-api-redirect/…`) are resolved to the real page first; before this, every Google result failed as a cross-origin redirect and no page was ever read. A cross-origin redirect elsewhere is retried once on the named origin with the same path. An HTML page that converts to almost no text (JavaScript app shell) is a failed read, not a page.
+- **Passages** (`passages.mjs`): BM25 over the page's paragraph blocks, accent- and plural-folded, English and Portuguese stop words removed, with link targets ignored and menus or share bars (mostly links) skipped. The result carries up to three passages per read page within a 14 000-character total; the full text stays on disk.
+
+**Hacker News**: Algolia with `removeWordsIfNoResults=lastWords` (a full research-length query usually matches nothing), plus `site:news.ycombinator.com` through the keyless engines; a hit sharing fewer than two query terms is dropped. Threads are read through the official Firebase API, bounded by `maxComments`.
+
+**Reddit**: with the owner's OAuth token, the official API ([REDDIT.md](REDDIT.md)). Without one, threads are found through the keyless engines and read from Reddit's anonymous JSON while Reddit allows it. Reddit refused anonymous JSON (403), old.reddit (login redirect) and RSS (404/429) from the owner's address on 2026-12-05, so the first refusal pauses reads for ten minutes and the hit stays a snippet.
+
+**X**: found through the keyless engines with `site:x.com`; never read, because x.com needs JavaScript and a login. Snippets only.
 
 ## Limits and Failures
 
-Defaults: 180 cumulative execution seconds, 24 reads, 20 searches, four rounds, up to four results / two selected reads per source, 40 comments, and 60 seconds per web operation. MCP connectors also have an internal 25-second deadline. Live testing showed 15 seconds may be insufficient for Google backend. The agent may reduce limits, never raise plugin ceilings. Time budget measures execution time, not user thinking intervals.
+Owner ceilings: 180 cumulative seconds, 40 reads, 30 searches, six rounds, 16 results and 8 reads per source, 40 comments, 60 seconds per operation; per engine 45 s (Google), 30 s (Brave), 20 s (DuckDuckGo, Bing). MCP connectors have an internal 25-second deadline. The agent may lower limits, never raise them.
 
-Per-provider/stage errors (quota, 429, auth, block, timeout) appear in `errors`. Other sources continue and their results are preserved. Execution may complete with partial coverage or zero evidence; this does not prove the subject does not exist. Sources are never declared fully read based on snippets alone. No infinite retries.
+An engine that fails or throttles is reported in `errors` as `search_partial` with its `engine`; the source still delivers what the other engines found. Execution may complete with partial coverage or zero evidence; this does not prove the subject does not exist. Snippets are never reported as reads. No retries beyond the redirect retry.
 
-Distinct research runs can execute concurrently. Shared in-process scheduler bounds each backend to 2 workers (owner can lower `providerWorkers` to 1), `morechildren` to 1, with bounded queue and quota cooldown. Web/X share backend; they do not get two workers per label. Limits are not distributed across independent DSH processes. Cancelled operations do not free slots until actual underlying work completes.
+Distinct research runs can execute concurrently. The shared in-process scheduler bounds each backend to 2 workers (owner can lower `providerWorkers` to 1), `morechildren` to 1, with a bounded queue and cooldown after a 429. Limits are not shared across independent DSH processes.
 
 ## Storage and Context
 
@@ -51,6 +62,7 @@ Continuation locks prevent two concurrent operations on the same research run. A
 - Private files/directories, path validation, symlink rejection, atomic writes. Node does not offer portable openat/renameat: this is not a sandbox against a hostile local process racing ancestor directory swaps.
 - Completed state signifies completion of a collection round, not factual verification or exhaustive coverage.
 - `web` search reuses the profile-configured backend, which may be Google/Antigravity or another. Do not claim Google search in profiles where that backend is not installed.
+- Keyless engines are fetched through `ctx.web` with its product User-Agent; no browser impersonation, cookies or CAPTCHA solving. A throttled engine is reported, not evaded.
 
 ## Activation
 
@@ -62,4 +74,4 @@ Reopening DSH/profile may be required to load the new tool; saving YAML does not
 
 `node --test plugins/research/*.test.mjs`
 
-Connector tests use mocks; distinguish real execution from fixtures. Valid configuration does not prove live remote API access.
+Connector tests use mocks and markup copied from live responses; distinguish real execution from fixtures. Live validation is recorded in [VALIDATION.md](VALIDATION.md).

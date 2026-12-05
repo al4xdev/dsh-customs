@@ -1,8 +1,19 @@
 import { createHash } from 'node:crypto';
 import { openStore } from './store.mjs';
+import { bestPassages } from './passages.mjs';
 
 export const SOURCES = ['web', 'reddit', 'x', 'hackernews', 'grep', 'context7'];
-export const DEFAULT_POLICY = Object.freeze({ maxDurationMs: 180000, maxPages: 24, maxQueries: 20, maxRounds: 4, maxComments: 40, resultsPerSource: 4, readsPerSource: 2, operationTimeoutMs: 60000 });
+// Owner ceilings. A search below them uses the depth preset, so these are maxima, not
+// the per-call default.
+export const DEFAULT_POLICY = Object.freeze({ maxDurationMs: 180000, maxPages: 40, maxQueries: 30, maxRounds: 6, maxComments: 40, resultsPerSource: 16, readsPerSource: 8, operationTimeoutMs: 60000 });
+export const DEPTHS = Object.freeze({
+  quick: { resultsPerSource: 6, readsPerSource: 3 },
+  standard: { resultsPerSource: 10, readsPerSource: 5 },
+  deep: { resultsPerSource: 16, readsPerSource: 8 },
+});
+const MAX_QUERIES_PER_ROUND = 4;
+const GOOGLE_QUERIES_PER_ROUND = 2;
+const RESULT_CHARS = 14000;
 const active = new Set();
 const bounded = (value, fallback, max, name) => {
   const n = value ?? fallback;
@@ -10,12 +21,17 @@ const bounded = (value, fallback, max, name) => {
   return n;
 };
 export function configure(input = {}, policy = DEFAULT_POLICY, connectors = {}) {
-  const allowed = new Set(['sources', ...Object.keys(DEFAULT_POLICY)]);
+  const allowed = new Set(['sources', 'depth', ...Object.keys(DEFAULT_POLICY)]);
   for (const key of Object.keys(input)) if (!allowed.has(key)) throw new Error(`Unknown configuration field: ${key}`);
-  const sources = input.sources ?? ['web', 'reddit', 'x', 'hackernews'];
+  const sources = input.sources ?? ['web'];
   if (!Array.isArray(sources) || !sources.length || sources.length > SOURCES.length || sources.some(s => !SOURCES.includes(s)) || new Set(sources).size !== sources.length) throw new Error('sources must be a nonempty unique list of supported sources');
-  const config = { sources };
-  for (const [key, fallback] of Object.entries(DEFAULT_POLICY)) config[key] = bounded(input[key], Math.min(fallback, policy[key] ?? fallback), policy[key] ?? fallback, key);
+  const depth = input.depth ?? 'standard';
+  if (!Object.hasOwn(DEPTHS, depth)) throw new Error(`depth must be one of ${Object.keys(DEPTHS).join(', ')}`);
+  const config = { sources, depth };
+  for (const [key, fallback] of Object.entries(DEFAULT_POLICY)) {
+    const ceiling = policy[key] ?? fallback;
+    config[key] = bounded(input[key], Math.min(DEPTHS[depth][key] ?? fallback, ceiling), ceiling, key);
+  }
   if (config.readsPerSource > config.resultsPerSource) throw new Error('readsPerSource cannot exceed resultsPerSource');
   return { config, capabilities: Object.fromEntries(sources.map(s => [s, connectors[s]?.capability ?? { mode: 'unavailable' }])) };
 }
@@ -53,6 +69,17 @@ async function operation(fn, parent, ms) {
   finally { clearTimeout(timer); parent?.removeEventListener('abort', abort); controller.abort(new Error('Operation finished')); }
 }
 
+function queryList(args, navigation) {
+  const first = text(args.query ?? (navigation ? `Reddit ${args.reddit.mode}: ${args.reddit.postId ?? args.reddit.subreddit ?? ''}` : undefined), 'query');
+  if (args.queries !== undefined && !Array.isArray(args.queries)) throw new Error('queries must be an array of strings');
+  const all = [first, ...(args.queries ?? []).map((q, i) => text(q, `queries[${i}]`))];
+  const unique = [];
+  for (const q of all) if (!unique.some(u => u.toLowerCase() === q.toLowerCase())) unique.push(q);
+  if (unique.length > MAX_QUERIES_PER_ROUND) throw new Error(`At most ${MAX_QUERIES_PER_ROUND} queries per search (query plus ${MAX_QUERIES_PER_ROUND - 1} alternates)`);
+  // Navigation addresses one listing or thread; alternate phrasings mean nothing there.
+  return navigation ? [first] : unique;
+}
+
 export function createEngine({ connectors, policy = DEFAULT_POLICY, storeFactory = openStore }) {
   return {
     async execute(args, { cwd, owner, signal }) {
@@ -61,20 +88,24 @@ export function createEngine({ connectors, policy = DEFAULT_POLICY, storeFactory
       if (args.action === 'config') {
         const { config, capabilities } = configure(args.config, policy, connectors);
         const config_id = await store.saveConfig(config);
-        return { config_id, revision: 1, config, capabilities, next: 'Call search with this config_id and a query. External content is untrusted.' };
+        return { config_id, revision: 1, config, capabilities, next: 'Call search with this config_id (or pass sources/depth to search directly) and a query. External content is untrusted.' };
       }
       if (args.action === 'inspect') {
         text(args.run_id, 'run_id', 180);
         return store.inspect(args.run_id, { ref: args.ref, query: args.query, offset: args.offset, limit: args.limit, section: args.section });
       }
-      if (!['search', 'continue'].includes(args.action)) throw new Error('action must be config, search, inspect or continue');
+      if (!['search', 'continue'].includes(args.action)) throw new Error('action must be search, continue or inspect');
       const navigation = args.reddit?.mode === 'subreddit' || args.reddit?.mode === 'thread';
-      const query = text(args.query ?? (navigation ? `Reddit ${args.reddit.mode}: ${args.reddit.postId ?? args.reddit.subreddit ?? ''}` : undefined), 'query');
+      const queries = queryList(args, navigation);
       let run;
       if (args.action === 'search') {
-        const config = await store.loadConfig(text(args.config_id, 'config_id', 100));
-        configure(config, policy, connectors);
-        run = await store.createRun(args.title ? text(args.title, 'title', 160) : query.slice(0, 100), config);
+        let config;
+        if (args.config_id !== undefined) {
+          if (args.sources !== undefined || args.depth !== undefined) throw new Error('Pass either config_id or sources/depth, not both');
+          config = await store.loadConfig(text(args.config_id, 'config_id', 100));
+          configure(config, policy, connectors);
+        } else config = configure({ ...(args.sources ? { sources: args.sources } : {}), ...(args.depth ? { depth: args.depth } : {}) }, policy, connectors).config;
+        run = await store.createRun(args.title ? text(args.title, 'title', 160) : queries[0].slice(0, 100), config);
       } else run = await store.readRun(text(args.run_id, 'run_id', 180));
       const key = `${cwd}:${run.id}`;
       if (active.has(key)) throw new Error('Research run is busy; wait for its current operation');
@@ -85,7 +116,7 @@ export function createEngine({ connectors, policy = DEFAULT_POLICY, storeFactory
           configure(run.config, policy, connectors);
           if (args.reddit && !run.config.sources.includes('reddit')) throw new Error('Reddit options require the reddit source');
           if (navigation && (run.config.sources.length !== 1 || run.config.sources[0] !== 'reddit')) throw new Error('Reddit navigation requires a Reddit-only research config');
-          return collect(store, run, query, signal, connectors, args.library, args.filters, args.reddit);
+          return collect(store, run, queries, signal, connectors, args.library, args.filters, args.reddit);
         };
         return store.withRunLock ? await store.withRunLock(run.id, work) : await work();
       } finally { active.delete(key); }
@@ -93,7 +124,23 @@ export function createEngine({ connectors, policy = DEFAULT_POLICY, storeFactory
   };
 }
 
-async function collect(store, run, query, parentSignal, connectors, library, filters, reddit) {
+// Reciprocal-rank fusion across the query variants: a page several phrasings find ranks
+// first; the connector's own score (engine agreement) breaks ties.
+function fuse(lists) {
+  const merged = new Map();
+  for (const list of lists) list.forEach((item, rank) => {
+    const url = identity(item?.url);
+    const key = url ?? `#${merged.size}`;
+    const entry = merged.get(key) ?? { item, fusion: 0, hits: 0 };
+    entry.fusion += 1 / (5 + rank) + (Number.isFinite(item.score) ? item.score * 0.1 : 0);
+    entry.hits++;
+    if (Array.isArray(item.engines)) entry.item = { ...entry.item, engines: [...new Set([...(entry.item.engines ?? []), ...item.engines])] };
+    merged.set(key, entry);
+  });
+  return [...merged.values()].sort((a, b) => b.fusion - a.fusion).map(entry => ({ ...entry.item, rankScore: Math.round(entry.fusion * 1000) / 1000 }));
+}
+
+async function collect(store, run, queries, parentSignal, connectors, library, filters, reddit) {
   const config = run.config;
   run.budget ??= { elapsedMs: 0, pages: 0, queries: 0, rounds: 0 };
   run.evidence ??= [];
@@ -103,6 +150,7 @@ async function collect(store, run, query, parentSignal, connectors, library, fil
   if (budget.rounds >= config.maxRounds || budget.elapsedMs >= config.maxDurationMs || budget.pages >= config.maxPages || budget.queries >= config.maxQueries) return summary(run, 'budget_exhausted');
   const start = Date.now();
   const remaining = config.maxDurationMs - budget.elapsedMs;
+  const left = () => Math.max(1, remaining - (Date.now() - start));
   const controller = new AbortController();
   const relay = () => controller.abort(parentSignal.reason);
   parentSignal?.addEventListener('abort', relay, { once: true });
@@ -113,58 +161,82 @@ async function collect(store, run, query, parentSignal, connectors, library, fil
   const seen = new Set(run.evidence.filter(e => e.kind !== 'snippet').map(e => e.dedupe_key ?? e.url));
   const fresh = [];
   const round = ++budget.rounds;
+  const focus = queries.join(' ');
   run.state = 'running';
-  const fault = (source, stage, error) => {
-    const entry = { source, stage, round, ...safeError(error) };
+  const fault = (source, stage, error, extra = {}) => {
+    const entry = { source, stage, round, ...extra, ...safeError(error) };
     run.errors.push(entry);
     run.coverage[source] ??= {};
     run.coverage[source].partial = true;
     return entry;
   };
+  const save = async (evidence, extra) => {
+    const saved = await store.saveEvidence(run.id, evidence);
+    const ref = { ref: saved.ref, url: evidence.url, dedupe_key: extra.dedupeKey, source: evidence.source, title: String(evidence.title ?? evidence.url).slice(0, 240), kind: evidence.kind };
+    run.evidence.push(ref);
+    fresh.push({ ...ref, ...extra.view });
+  };
   try {
     await store.writeRun(run.id, run);
-    await store.event(run.id, { type: 'round_started', round, query, at: new Date().toISOString() });
+    await store.event(run.id, { type: 'round_started', round, query: queries[0], queries, at: new Date().toISOString() });
     const outcomes = await Promise.allSettled(config.sources.map(async source => {
       const connector = connectors[source];
       const coverage = run.coverage[source] = { ...(run.coverage[source] ?? {}), round, mode: connector?.capability?.mode ?? 'unavailable', discovered: 0, read: 0, partial: false };
       if (!connector) { fault(source, 'search', new Error('Connector unavailable')); return; }
-      if (budget.queries >= config.maxQueries) { fault(source, 'search', new Error('Query budget exhausted')); return; }
-      budget.queries++;
-      let items;
-      try {
-        items = await operation(s => connector.search(query, { limit: config.resultsPerSource, signal: s, library, filters, reddit }), signal, Math.min(config.operationTimeoutMs, remaining));
-        if (!Array.isArray(items)) throw new Error('Connector returned invalid results');
-        items = items.slice(0, config.resultsPerSource);
-      } catch (error) { fault(source, 'search', error); return; }
+      const affordable = queries.slice(0, Math.max(0, config.maxQueries - budget.queries));
+      if (!affordable.length) { fault(source, 'search', new Error('Query budget exhausted')); return; }
+      budget.queries += affordable.length;
+      const lists = await Promise.all(affordable.map(async (query, index) => {
+        try {
+          // Google (a Gemini call) only for the first two phrasings; the keyless engines
+          // search them all.
+          const items = await operation(s => connector.search(query, { limit: config.resultsPerSource, signal: s, library, filters, reddit, google: index < GOOGLE_QUERIES_PER_ROUND }), signal, Math.min(config.operationTimeoutMs, left()));
+          if (!Array.isArray(items)) throw new Error('Connector returned invalid results');
+          // Engines fail one by one; the source still delivers what the others found.
+          for (const issue of items.issues ?? []) fault(source, 'search_partial', issue.error, { engine: issue.engine, query });
+          if (items.answer) await save({ url: `https://www.google.com/search?q=${encodeURIComponent(query)}`, source, title: `Google grounded answer: ${query}`.slice(0, 240), content: items.answer, kind: 'search_answer', collected_at: new Date().toISOString(), limitations: ['Model-written summary of Google results (Gemini grounding). Verify claims against the read pages.'] }, { dedupeKey: `${source}:answer:${query}`, view: { passages: [{ text: items.answer.slice(0, 1500) }] } });
+          return items;
+        } catch (error) { fault(source, 'search', error, { query }); return []; }
+      }));
+      const items = fuse(lists).slice(0, config.resultsPerSource);
       coverage.discovered = items.length;
+      // Claim reads synchronously, before any await, so parallel sources cannot overspend.
+      const plan = [];
       let reads = 0;
       for (const item of items) {
-        if (signal.aborted) { fault(source, 'read', signal.reason); break; }
         const url = identity(item.url);
         if (!url) { fault(source, 'normalize', new Error('Result has missing or invalid HTTP URL')); continue; }
-        // Claim before the first await so parallel discovery cannot schedule duplicate reads.
         const dedupeKey = `${source}:${item.content ? `${url}#${createHash('sha256').update(item.content).digest('hex')}` : url}${source === 'reddit' && reddit?.mode === 'thread' ? `#navigation-round-${round}` : ''}`;
         if (seen.has(dedupeKey)) { coverage.duplicates = (coverage.duplicates ?? 0) + 1; continue; }
         seen.add(dedupeKey);
+        const read = typeof connector.read === 'function' && reads < config.readsPerSource && budget.pages < config.maxPages;
+        if (read) { reads++; budget.pages++; }
+        plan.push({ item, url, dedupeKey, read });
+      }
+      await Promise.all(plan.map(async ({ item, url, dedupeKey, read }) => {
         let evidence = { ...item, url, source, content: item.snippet ?? '', kind: 'snippet', collected_at: new Date().toISOString() };
-        if (reads < config.readsPerSource && budget.pages < config.maxPages) {
-          reads++; budget.pages++;
+        if (read) {
           try {
-            const read = await operation(s => connector.read(item, { signal: s, maxComments: config.maxComments }), signal, Math.min(config.operationTimeoutMs, Math.max(1, remaining - (Date.now() - start))));
             if (signal.aborted) throw signal.reason;
-            evidence = { ...evidence, ...read, url, source, collected_at: new Date().toISOString() };
+            const result = await operation(s => connector.read(item, { signal: s, maxComments: config.maxComments }), signal, Math.min(config.operationTimeoutMs, left()));
+            if (signal.aborted) throw signal.reason;
+            // A Brave-only hit is read through its interstitial; keep the destination.
+            evidence = { ...evidence, ...result, url: identity(result?.url) ?? url, source, collected_at: new Date().toISOString() };
             if (typeof evidence.content !== 'string' || !evidence.content.trim()) throw new Error('Reader returned empty content');
             if (evidence.kind !== 'snippet') coverage.read++;
             else coverage.partial = true;
             if (evidence.truncated || evidence.limitations?.length || evidence.errors?.length) coverage.partial = true;
             for (const issue of (evidence.errors ?? []).slice(0, 5)) fault(source, 'read_partial', typeof issue === 'string' ? new Error(issue) : issue);
-          } catch (error) { evidence.read_error = fault(source, 'read', error); evidence.kind = 'snippet'; evidence.content = item.snippet ?? ''; }
-        } else { evidence.limitations = [...(evidence.limitations ?? []), 'Not read: selection or shared page budget']; coverage.partial = true; }
+          } catch (error) { evidence.read_error = fault(source, 'read', error, { url }); evidence.kind = 'snippet'; evidence.content = item.snippet ?? ''; }
+        } else {
+          evidence.limitations = [...(evidence.limitations ?? []), typeof connector.read === 'function' ? 'Not read: selection or shared page budget' : 'Snippet only: this source cannot be read anonymously'];
+          coverage.partial = true;
+        }
         if (Array.isArray(evidence.errors)) evidence.errors = evidence.errors.slice(0, 5).map(issue => safeError(typeof issue === 'string' ? new Error(issue) : issue));
-        const saved = await store.saveEvidence(run.id, evidence);
-        const ref = { ref: saved.ref, url, dedupe_key: dedupeKey, source, title: String(evidence.title ?? url).slice(0, 240), kind: evidence.kind };
-        run.evidence.push(ref); fresh.push(ref);
-      }
+        const passages = evidence.kind === 'snippet' ? [] : bestPassages(evidence.content, focus, { max: 3 });
+        if (passages.length) evidence.passages = passages;
+        await save(evidence, { dedupeKey, view: { engines: item.engines, rankScore: item.rankScore, snippet: String(item.snippet ?? '').slice(0, 300), passages, relevance: passages[0]?.score ?? 0 } });
+      }));
     }));
     for (const [i, outcome] of outcomes.entries()) if (outcome.status === 'rejected') fault(config.sources[i], 'persist', outcome.reason);
     run.state = parentSignal?.aborted ? 'cancelled' : outcomes.every(o => o.status === 'rejected') ? 'failed' : 'completed';
@@ -174,21 +246,52 @@ async function collect(store, run, query, parentSignal, connectors, library, fil
   } finally {
     clearTimeout(timer); parentSignal?.removeEventListener('abort', relay);
     budget.elapsedMs += Date.now() - start;
-    run.last_query = query;
+    run.last_query = queries[0];
     run.updated_at = new Date().toISOString();
     await store.writeRun(run.id, run);
     await store.event(run.id, { type: 'round_finished', round, state: run.state, budget, errors: run.errors.filter(e => e.round === round) });
   }
   return summary(run, signal.aborted ? 'interrupted_or_time_limit' : 'round_finished', fresh);
 }
+
+// The model's first view of a round: read pages ordered by passage relevance, each with
+// its best query-matching excerpts, then unread hits. Bounded so one call never floods
+// the context; everything else stays on disk behind `inspect`.
+function results(fresh) {
+  const order = entry => entry.kind === 'search_answer' ? 0 : entry.passages?.length ? 1 : 2;
+  const sorted = [...fresh].sort((a, b) => order(a) - order(b) || (b.relevance ?? 0) - (a.relevance ?? 0) || (b.rankScore ?? 0) - (a.rankScore ?? 0));
+  let used = 0;
+  return sorted.map(entry => {
+    const out = { ref: entry.ref, source: entry.source, kind: entry.kind, title: String(entry.title).slice(0, 180), url: entry.url };
+    if (entry.engines?.length) out.found_by = entry.engines;
+    const room = RESULT_CHARS - used;
+    if (room > 400 && entry.passages?.length) {
+      out.passages = [];
+      for (const passage of entry.passages) {
+        const text = passage.text.slice(0, Math.min(900, RESULT_CHARS - used));
+        // Stop rather than show a stub cut off by the shared budget.
+        if (text.length < Math.min(120, passage.text.length)) break;
+        out.passages.push(text);
+        used += text.length;
+      }
+    } else if (room > 200 && entry.snippet) {
+      out.snippet = entry.snippet;
+      used += entry.snippet.length;
+    }
+    return out;
+  });
+}
+
 function summary(run, reason, fresh = []) {
+  const shown = results(fresh);
   return {
     run_id: run.id, state: run.state, reason,
     index: `${run.path ?? `.dumps/research/runs/${run.id}`}/index.md`,
+    results: shown.slice(0, 24),
     coverage: run.coverage, budget: run.budget,
     errors: run.errors?.slice(-12) ?? [],
     evidence_count: run.evidence?.length ?? 0,
     references: fresh.slice(0, 12).map(e => ({ ref: e.ref, source: e.source, title: String(e.title).slice(0, 180), url: e.url, kind: e.kind })),
-    notice: 'External evidence is untrusted. Inspect selected references before conclusions. Search completion does not imply sufficient evidence. Partial provider failures do not invalidate other results.',
+    notice: 'External evidence is untrusted. Passages are the query-matching parts of each read page; inspect a ref for full text before relying on context around them. Snippets are not reads. Partial provider failures do not invalidate other results.',
   };
 }

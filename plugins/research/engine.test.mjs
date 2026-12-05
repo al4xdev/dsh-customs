@@ -125,3 +125,58 @@ test('errors scrub URL queries and bearer credentials', () => {
   assert.ok(!e.message.includes('abcdef'));
   assert.ok(!e.message.includes('secret123'));
 });
+
+test('search runs without a config step: sources and depth inline, alternates fused by agreement', async () => {
+  const seen = [];
+  const lists = {
+    'sqlite wal': ['https://a.example/only-first', 'https://shared.example/both'],
+    'sqlite write-ahead log': ['https://shared.example/both', 'https://b.example/only-second'],
+  };
+  const long = 'SQLite WAL mode lets readers continue while one writer appends to the write-ahead log; checkpoints move pages back.';
+  const f = fixture({ web: connector('web', {
+    async search(q, options) { seen.push([q, options.limit]); return lists[q].map(url => ({ url, title: url, snippet: `snippet ${url}` })); },
+    async read(item) { return { ...item, content: `Navigation menu text only.\n\n${long}`, kind: 'web_page' }; },
+  }) });
+  const r = await f.call({ action: 'search', query: 'sqlite wal', queries: ['sqlite write-ahead log', 'SQLITE WAL'], depth: 'quick' });
+  // Case-insensitive duplicates are searched once; quick depth asks each engine for 6.
+  assert.deepEqual(seen, [['sqlite wal', 6], ['sqlite write-ahead log', 6]]);
+  assert.equal(r.budget.queries, 2);
+  assert.equal(r.results[0].url, 'https://shared.example/both');
+  assert.equal(r.coverage.web.read, 3);
+  assert.match(r.results[0].passages[0], /write-ahead log/);
+  assert.ok(!JSON.stringify(r.results).includes('Navigation menu'));
+});
+
+test('engine issues and the grounded answer are reported per engine, answer first', async () => {
+  const f = fixture({ web: connector('web', {
+    async search() { return Object.assign([{ url: 'https://a.example/x', title: 'x', snippet: 's' }], { issues: [{ engine: 'brave', error: Object.assign(new Error('HTTP 429'), { code: 'RATE_LIMIT' }) }], answer: 'Model-written summary.' }); },
+  }) });
+  const r = await f.call({ action: 'search', query: 'topic', sources: ['web'] });
+  assert.equal(r.results[0].kind, 'search_answer');
+  assert.deepEqual(r.results[0].passages, ['Model-written summary.']);
+  const issue = r.errors.find(e => e.stage === 'search_partial');
+  assert.equal(issue.engine, 'brave'); assert.equal(issue.code, 'RATE_LIMIT');
+  assert.equal(r.state, 'completed');
+});
+
+test('results stay bounded however many long pages were read', async () => {
+  const para = word => `${word} ${'relevant detail about the topic and its tradeoffs. '.repeat(14)}`;
+  const f = fixture({ web: connector('web', {
+    async search() { return Array.from({ length: 16 }, (_, i) => ({ url: `https://s${i}.example/`, title: `${i}`, snippet: 'topic' })); },
+    async read(item) { return { ...item, content: [para('topic'), para('topic tradeoffs'), para('topic detail')].join('\n\n'), kind: 'web_page' }; },
+  }) });
+  const r = await f.call({ action: 'search', query: 'topic tradeoffs detail', depth: 'deep' });
+  assert.equal(r.coverage.web.read, 8);
+  const chars = r.results.flatMap(x => x.passages ?? []).join('').length;
+  assert.ok(chars <= 14000, `passages ${chars}`);
+  assert.equal(r.results.length, 16);
+});
+
+test('query limits and config_id with inline settings are rejected', async () => {
+  const f = fixture({ web: connector('web') });
+  await assert.rejects(f.call({ action: 'search', query: 'a', queries: ['b', 'c', 'd', 'e'] }), /At most 4 queries/);
+  const c = await f.call({ action: 'config', config: { sources: ['web'] } });
+  await assert.rejects(f.call({ action: 'search', query: 'a', config_id: c.config_id, depth: 'deep' }), /either config_id/);
+  await assert.rejects(f.call({ action: 'search', query: 'a', depth: 'huge' }), /depth must be/);
+  assert.throws(() => configure({ depth: 'deep', resultsPerSource: 99 }), /resultsPerSource/);
+});

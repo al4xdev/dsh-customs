@@ -1,3 +1,4 @@
+import { overlap, terms } from './passages.mjs';
 const count = (value, fallback, max) => Number.isInteger(value) ? Math.max(0, Math.min(value, max)) : fallback;
 const safeId = value => {
   if (!['string', 'number'].includes(typeof value) || !/^\d+$/.test(String(value))) return undefined;
@@ -12,22 +13,45 @@ const date = seconds => {
 const endpoint = id => `https://hacker-news.firebaseio.com/v0/item/${id}.json`;
 
 // Transport, deadlines and cross-search origin concurrency belong to the injected scheduler.
-export function createHackerNewsConnector({ json, readArticle, cleanError = error => String(error?.message ?? error).slice(0, 500) }) {
+export function createHackerNewsConnector({ json, readArticle, discover, cleanError = error => String(error?.message ?? error).slice(0, 500) }) {
   return {
     capability: { mode: 'algolia-api', limitations: ['Algolia search may lag; Firebase comments and article reads are bounded and may be partial.'] },
     async search(query, { limit, signal } = {}) {
       const n = count(limit, 4, 20);
       if (!n) return [];
       const url = new URL('https://hn.algolia.com/api/v1/search');
-      url.search = new URLSearchParams({ query, tags: 'story', hitsPerPage: String(n), attributesToRetrieve: 'objectID,title,url,created_at', attributesToHighlight: '', attributesToSnippet: '' }).toString();
-      const result = await json(url.href, signal);
-      return (Array.isArray(result?.hits) ? result.hits : []).slice(0, n).flatMap(hit => {
+      // Algolia requires every word; a research-length query usually matches nothing
+      // (2026-12-05: 0 hits for six words, 57 for the two distinctive ones). Dropping
+      // trailing words until something matches keeps the leading, specific terms.
+      url.search = new URLSearchParams({ query, tags: 'story', hitsPerPage: String(Math.min(n * 2, 40)), removeWordsIfNoResults: 'lastWords', attributesToRetrieve: 'objectID,title,url,created_at,points,num_comments', attributesToHighlight: '', attributesToSnippet: '' }).toString();
+      const [algolia, indexed] = await Promise.allSettled([
+        json(url.href, signal),
+        discover ? discover(query, { limit: n, signal }) : Promise.resolve({ items: [] }),
+      ]);
+      if (algolia.status === 'rejected' && indexed.status === 'rejected') throw algolia.reason;
+      const wanted = terms(query).length;
+      // Algolia already matched words; this drops hits it kept for one generic word.
+      const relevant = title => wanted < 3 || overlap(query, title) * wanted >= 2;
+      const found = new Map();
+      for (const hit of algolia.status === 'fulfilled' && Array.isArray(algolia.value?.hits) ? algolia.value.hits : []) {
         const hnId = safeId(hit?.objectID);
-        if (!hnId) return [];
-        return [{ url: `https://news.ycombinator.com/item?id=${hnId}`, title: hit.title || 'Hacker News story',
-          hnId, articleUrl: hit.url || undefined, publishedAt: hit.created_at,
-          metadata: { hnId, publishedAt: hit.created_at }, kind: 'search_snippet' }];
-      });
+        if (!hnId || !relevant(`${hit.title ?? ''} ${hit.url ?? ''}`)) continue;
+        found.set(hnId, { url: `https://news.ycombinator.com/item?id=${hnId}`, title: hit.title || 'Hacker News story',
+          hnId, articleUrl: hit.url || undefined, publishedAt: hit.created_at, snippet: `${hit.points ?? '?'} points, ${hit.num_comments ?? '?'} comments`,
+          metadata: { hnId, publishedAt: hit.created_at }, kind: 'search_snippet' });
+      }
+      const issues = indexed.status === 'fulfilled' ? [...(indexed.value.issues ?? [])] : [{ engine: 'web-index', error: indexed.reason }];
+      if (algolia.status === 'rejected') issues.push({ engine: 'algolia', error: algolia.reason });
+      // Search engines find older or differently worded threads Algolia's word match misses.
+      for (const item of indexed.status === 'fulfilled' ? indexed.value.items : []) {
+        let hnId;
+        try { const link = new URL(item.url); if (link.pathname === '/item') hnId = safeId(link.searchParams.get('id')); } catch { /* skip */ }
+        if (!hnId || found.has(hnId)) continue;
+        found.set(hnId, { url: `https://news.ycombinator.com/item?id=${hnId}`, title: item.title || 'Hacker News story', hnId, snippet: item.snippet, metadata: { hnId }, kind: 'search_snippet' });
+      }
+      const items = [...found.values()].slice(0, n);
+      items.issues = issues;
+      return items;
     },
     async read(item, { signal, maxComments } = {}) {
       let candidate = item.metadata?.hnId ?? item.hnId;

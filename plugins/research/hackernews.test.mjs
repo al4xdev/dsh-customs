@@ -29,9 +29,11 @@ test('search selects only short Algolia attributes and safe IDs, caps limit', as
     return { hits: [{ objectID: '123', title: 'Story', url: 'https://example.com', created_at: '2025-01-01' }, { objectID: '9007199254740992' }] };
   } });
   const results = await connector.search('test & query', { limit: 100 });
-  assert.equal(request.searchParams.get('hitsPerPage'), '20');
+  // Twice the result limit, capped at 40, so the relevance filter has room to drop hits.
+  assert.equal(request.searchParams.get('hitsPerPage'), '40');
   assert.equal(request.searchParams.get('tags'), 'story');
-  assert.equal(request.searchParams.get('attributesToRetrieve'), 'objectID,title,url,created_at');
+  assert.equal(request.searchParams.get('removeWordsIfNoResults'), 'lastWords');
+  assert.equal(request.searchParams.get('attributesToRetrieve'), 'objectID,title,url,created_at,points,num_comments');
   assert.equal(request.searchParams.get('query'), 'test & query');
   assert.equal(results.length, 1);
   assert.equal(results[0].hnId, '123');
@@ -165,4 +167,13 @@ test('text, aggregate, pending, queue and maximum attempt limits are bounded', a
   assert.equal(result.comments[0].text.length, 8000);
   assert.equal(result.pendingCommentIds.length, 200);
   assert.equal(result.truncated, true);
+});
+
+test('a research-length query keeps a hit sharing two specific terms and drops one-word matches', async () => {
+  const connector = createHackerNewsConnector({ json: async () => ({ hits: [
+    { objectID: '1', title: 'Namespace vs. Daytona vs. E2B: Agent Sandboxes' },
+    { objectID: '2', title: 'The Lounge: modern self-hosted IRC client for agents' },
+  ] }) });
+  const results = await connector.search('e2b vs daytona vs modal sandbox for ai agents', { limit: 5 });
+  assert.deepEqual(results.map(r => r.hnId), ['1']);
 });

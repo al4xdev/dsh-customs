@@ -3,6 +3,9 @@ import { resolveHost } from '../common.mjs';
 import { sharedScheduler } from './scheduler.mjs';
 import { createRedditConnector } from './reddit.mjs';
 import { createHackerNewsConnector } from './hackernews.mjs';
+import { createEngines, ENGINES, isBraveInterstitial } from './engines.mjs';
+import { createPublicReddit } from './reddit-public.mjs';
+import { stripPreamble } from './passages.mjs';
 
 const TEXT_LIMIT = 240_000;
 const BYTE_LIMIT = 2_000_000;
@@ -146,23 +149,55 @@ export function buildConnectors(web, deps) {
     if (response.truncated || response.body.content.length > BYTE_LIMIT) throw new Error('JSON response truncated or oversized');
     return JSON.parse(response.body.content);
   }
-  const indexed = (site) => ({
-    capability: { mode: site ? 'web-index' : 'web', limitations: site ? ['Public web-index fallback only; no authenticated API, complete thread, or complete comments.'] : ['Search index coverage and HTTP extraction may be partial.'] },
-    async search(query, { limit, signal } = {}) {
+  const discover = createEngines({ web, scheduled, fetchImpl: deps.fetchGrounding ?? globalThis.fetch, ...(deps.engines ? { engines: deps.engines } : {}) });
+  // ctx.web refuses cross-origin redirects and names only the target origin. Most such
+  // hops are http→https or apex→www moves, so retry the same path on that origin.
+  async function fetchFollowing(url, signal) {
+    let target = url;
+    for (let hop = 0; ; hop++) {
+      try { return await fetchPage(target, signal); }
+      catch (error) {
+        const origin = /cross-origin redirect to (https?:\/\/[^\s/]+)/.exec(String(error?.message))?.[1];
+        const current = new URL(target);
+        if (!origin || hop >= 2 || new URL(origin).origin === current.origin) throw error;
+        target = `${new URL(origin).origin}${current.pathname}${current.search}`;
+      }
+    }
+  }
+  async function readPage(item, signal, limitations = []) {
+    if (isBraveInterstitial(item.url)) item = { ...item, url: await discover.resolveBrave(item.url, signal) };
+    const response = await fetchFollowing(item.url, signal);
+    const full = response.body.kind === 'html' ? await deps.formatHtml(response) : response.body.content;
+    if (full.includes('[HTML content omitted: unable to convert safely.]')) throw new Error('HTML extraction unavailable; page was not read');
+    // A JavaScript-only app shell converts to a few words; storing it as a "read" page
+    // would hide that the content was never seen.
+    if (response.body.kind === 'html' && full.trim().length < 80) throw new Error('Page has almost no extractable text (JavaScript-only or blocked)');
+    // Engines that cite only a domain (Google grounding) leave the title as that domain;
+    // the formatter's first line after its notice is the page <title>.
+    const first = stripPreamble(full).split('\n').map(line => line.trim()).find(Boolean) ?? '';
+    const pageTitle = /^[-*#[!|>(]/.test(first) || first.length < 8 || first.length > 200 ? '' : first;
+    const domainOnly = !item.title || /^[\w.-]+\.[a-z]{2,}$/i.test(item.title);
+    return { ...item, ...(domainOnly && pageTitle ? { title: pageTitle } : {}), content: full.slice(0, TEXT_LIMIT), kind: 'web_page', fetchedUrl: response.url, truncated: Boolean(response.truncated || full.length >= TEXT_LIMIT), limitations };
+  }
+  const discoveryResults = (result, mode) => {
+    const items = result.items.map(item => ({ ...item, kind: 'search_snippet', mode }));
+    items.issues = result.issues;
+    if (result.answer) items.answer = result.answer;
+    return items;
+  };
+  const indexed = (site, { read = true, limitations = [] } = {}) => ({
+    capability: { mode: site ? 'web-index' : 'web', engines: deps.engines ?? ENGINES, limitations: site ? ['Found through public search engines; no authenticated API, complete thread or complete comments.', ...limitations] : ['Google (profile search backend), Brave, DuckDuckGo and Bing searched in parallel; keyless engines may throttle.'] },
+    async search(query, { limit, signal, google } = {}) {
       signal?.throwIfAborted();
-      const maxResults = count(limit, 4, 20);
+      const maxResults = count(limit, 8, 20);
       if (!maxResults) return [];
-      const result = await scheduled('web-search', signal, () => web.search({ query: site ? `site:${site} ${query}` : query, maxResults }, signal));
-      return (result.sources ?? []).slice(0, maxResults).map(item => ({ ...item, title: item.title || item.url, kind: 'search_snippet', truncated: Boolean(result.truncated), ...(site ? { mode: 'web-index' } : {}) }));
+      return discoveryResults(await discover(query, { limit: maxResults, site, signal, google: !site && google !== false }), site ? 'web-index' : 'web');
     },
-    async read(item, { signal } = {}) {
-      const response = await fetchPage(item.url, signal);
-      const full = response.body.kind === 'html' ? await deps.formatHtml(response) : response.body.content;
-      if (full.includes('[HTML content omitted: unable to convert safely.]')) throw new Error('HTML extraction unavailable; page was not read');
-      return { ...item, content: full.slice(0, TEXT_LIMIT), kind: 'web_page', fetchedUrl: response.url, truncated: Boolean(response.truncated || full.length >= TEXT_LIMIT), limitations: site ? ['HTTP page only; does not establish complete comments or thread coverage.'] : [] };
-    },
+    ...(read ? { async read(item, { signal } = {}) { return readPage(item, signal, site ? ['HTTP page only; does not establish complete comments or thread coverage.'] : []); } } : {}),
   });
-  const hackernews = createHackerNewsConnector({ json, readArticle: (url, options) => indexed().read({ url }, options), cleanError });
+  const publicReddit = createPublicReddit({ discover: (query, options) => discover(query, { ...options, site: 'reddit.com' }), json, discoveryResults });
+  const x = indexed('x.com', { read: false, limitations: ['x.com pages need JavaScript and a login: only the search-engine snippet is available.'] });
+  const hackernews = createHackerNewsConnector({ json, readArticle: (url, options) => readPage({ url }, options?.signal), discover: (query, options) => discover(query, { ...options, site: 'news.ycombinator.com' }), cleanError });
   const grep = {
     capability: { mode: 'mcp', limitations: ['Public indexed code excerpts; not complete repository contents.'] },
     async search(query, { signal, limit, filters = {} } = {}) {
@@ -202,6 +237,9 @@ export function buildConnectors(web, deps) {
     },
     async read(item, { signal } = {}) { signal?.throwIfAborted(); return { ...item, kind: 'document_excerpt', content: item.content ?? item.snippet ?? '' }; },
   };
-  const reddit = deps.redditConnector ?? createRedditConnector({ scheduler, workers, ...(deps.redditEnv ? { env: deps.redditEnv } : {}), ...(deps.fetchReddit ? { fetchImpl: deps.fetchReddit } : {}) });
-  return { web: indexed(), reddit, x: indexed('x.com'), hackernews, grep, context7 };
+  const official = deps.redditConnector ?? createRedditConnector({ scheduler, workers, ...(deps.redditEnv ? { env: deps.redditEnv } : {}), ...(deps.fetchReddit ? { fetchImpl: deps.fetchReddit } : {}) });
+  // The official API needs owner OAuth; without it Reddit is found through the search
+  // engines instead of failing the whole source with AUTH_REQUIRED.
+  const reddit = official.available?.() === false ? publicReddit : official;
+  return { web: indexed(), reddit, x, hackernews, grep, context7 };
 }

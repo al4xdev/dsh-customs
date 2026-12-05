@@ -121,7 +121,8 @@ export function createRedditConnector({ fetchImpl = globalThis.fetch, env = proc
     } finally { clearTimeout(timer); parent?.removeEventListener('abort', abort); signal.removeEventListener('abort', rejectAbort); }
   }
   return {
-    capability: { mode: 'official-api', credentialStatus: credentials() ? 'configured' : 'missing', authentication: 'access-token-only', limitations: ['Requires approved Reddit API access and read-scoped OAuth token; configuration does not verify approval.', 'Access tokens expire; the owner must replace them. No automatic refresh or web fallback. Listings and comment trees are bounded snapshots, not complete coverage.'] },
+    available: () => Boolean(credentials()),
+    capability: { mode: 'official-api', credentialStatus: credentials() ? 'configured' : 'missing', authentication: 'access-token-only', limitations: ['Requires approved Reddit API access and read-scoped OAuth token; configuration does not verify approval.', 'Access tokens expire; the owner must replace them. No automatic refresh; without a token the research source switches to public search-engine discovery. Listings and comment trees are bounded snapshots, not complete coverage.'] },
     async search(query, { limit, signal, reddit = {} } = {}) {
       auth();
       if (typeof query !== 'string') throw invalid();

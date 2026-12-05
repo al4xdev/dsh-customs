@@ -31,22 +31,26 @@ test('navigation inspection recovers IDs beyond the compact ten-ID preview', asy
   assert.deepEqual(JSON.parse(full.content).continuation.children, children);
 });
 
-test('many searches across connector instances and X share two backend workers', async () => {
+test('many searches across connector instances share two backend workers', async () => {
   const scheduler = createScheduler();
   let active = 0, peak = 0, count = 0;
   const web = { async search() { peak = Math.max(peak, ++active); await delay(5); active--; count++; return { sources: [] }; } };
-  const a = buildConnectors(web, { scheduler, redditEnv: {} });
-  const b = buildConnectors(web, { scheduler, redditEnv: {} });
-  await Promise.all(Array.from({ length: 12 }, (_, i) => (i % 2 ? a.web : b.x).search('same backend', {})));
+  const a = buildConnectors(web, { scheduler, redditEnv: {}, engines: ['google'] });
+  const b = buildConnectors(web, { scheduler, redditEnv: {}, engines: ['google'] });
+  await Promise.all(Array.from({ length: 12 }, (_, i) => (i % 2 ? a : b).web.search(`same backend ${i}`, {})));
   assert.equal(count, 12); assert.equal(peak, 2); assert.equal(scheduler.stats('web-search').active, 0);
 });
 
-test('web quota cools queued X work but does not block Hacker News', async () => {
+test('web quota cools queued web work but does not block Hacker News', async () => {
   const scheduler = createScheduler();
   let searches = 0;
-  const c = buildConnectors({ async search() { searches++; throw new Error('HTTP 429'); }, async fetch() { return page(JSON.stringify({ hits: [] })); } }, { scheduler, workers: 1, redditEnv: {} });
-  const results = await Promise.allSettled([c.web.search('q', {}), c.x.search('q', {}), c.hackernews.search('q', {})]);
-  assert.equal(searches, 1); assert.equal(results[1].reason.code, 'RATE_LIMIT'); assert.equal(results[2].status, 'fulfilled');
+  const c = buildConnectors({ async search() { searches++; throw new Error('HTTP 429'); }, async fetch() { return page(JSON.stringify({ hits: [] })); } }, { scheduler, workers: 1, redditEnv: {}, engines: ['google'] });
+  const results = await Promise.allSettled([c.web.search('q', {}), c.web.search('q2', {}), c.hackernews.search('q', {})]);
+  // The queued search meets the cooldown without calling the backend, and a throttled
+  // engine is reported per engine instead of failing the source.
+  assert.equal(searches, 1);
+  assert.equal(results[1].status, 'fulfilled'); assert.equal(results[1].value.issues[0].error.code, 'RATE_LIMIT');
+  assert.equal(results[2].status, 'fulfilled');
 });
 
 test('distinct persisted runs advance concurrently with bounded backend calls', async t => {
@@ -55,7 +59,7 @@ test('distinct persisted runs advance concurrently with bounded backend calls', 
   const connectors = buildConnectors({
     async search({ query }) { peak = Math.max(peak, ++active); await delay(5); active--; return { sources: [{ url: `https://example.org/${query}`, title: query }] }; },
     async fetch() { return page('bounded document'); },
-  }, { scheduler, redditEnv: {} });
+  }, { scheduler, redditEnv: {}, engines: ['google'] });
   const engine = createEngine({ connectors });
   const ctx = { cwd, owner: 'integration', signal: AbortSignal.timeout(10000) };
   const config = await engine.execute({ action: 'config', config: { sources: ['web'], resultsPerSource: 1, readsPerSource: 1 } }, ctx);

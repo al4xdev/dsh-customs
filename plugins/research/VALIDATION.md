@@ -1,5 +1,14 @@
 # Research — Validation
 
+## Multi-engine search, page reading and passages (2026-12-05)
+
+- **Diagnosis from the owner's 28 archived runs (Oct–Dec 2026):** no web page was ever read. Google grounding (the profile's search backend) cites `vertexaisearch.cloud.google.com/grounding-api-redirect/…` links; `ctx.web.fetch` refuses the cross-origin redirect, so every read failed and the model only saw domain names. Hacker News found nothing for research-length queries (Algolia requires every word). Reddit always failed with `AUTH_REQUIRED`. X pages were fetched and came back as JavaScript shells.
+- **Live probes from the owner's address:** a grounding link still answered `302` to the real page. Bing RSS needs `mkt=en-US` (IP-localized results were unrelated popular sites) and drops query terms freely. DuckDuckGo HTML answered `200` once, then `202` anomaly pages for the rest of the day. Brave answered one request a minute for ten minutes, refused two simultaneous ones, and stayed `429` for more than ten minutes after a burst of about six. Reddit refused anonymous JSON (`403`), redirected old.reddit to login and answered RSS with `404`/`429`.
+- **Live research runs** (real Google through Antigravity with an in-memory credential copy, real `HttpFetchProvider`, temporary Git repository): `eu ai act digital omnibus high-risk delay 2027` read 5 pages (Gibson Dunn, The European Post, DLA Piper, two CSA notes) whose passages state the 2 December 2027 deadline and Regulation (EU) 2026/1744; `e2b vs daytona vs modal sandbox for ai agents` with `web`, `hackernews`, `reddit` read 5 comparison pages and a Show HN thread in 30–36 s; `ANPD guia orientativo inteligência artificial LGPD` read gov.br/anpd news pages and 3 Portuguese articles. Brave and DuckDuckGo were throttled during these runs and were reported per engine.
+- **Stress:** 2 MB hostile inputs for every parser and the passage selector. An unbounded anchor regex took 48 s on 200 000 unclosed brackets, which would freeze the DSH process; repetitions are now bounded (0.4 s) and per-page item counts capped.
+- One early combined run (before Google was removed from site searches) ended with `std::bad_alloc`. Three reruns of the same query and sources, including the old condition, completed normally under a 700 MB heap cap; the cause was not identified.
+- Offline suite: `node --test plugins/research/*.test.mjs tools/research-activation.test.mjs`, 125 passed.
+
 ## Fix: HN with Truncated JSON (Plan 123)
 
 - Reproduced root cause: Algolia's `/api/v1/items/35154527` returns entire tree; native HTTP transport truncates at 100000 characters before local comment selection. The parser correctly rejected incomplete JSON, leaving only title/snippet.
