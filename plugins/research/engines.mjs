@@ -121,6 +121,9 @@ function withTimeout(task, ms, parent, label) {
 // ten minutes yet refused two simultaneous ones (2026-12-05). Requests to one engine
 // therefore start at least GAP_MS apart, process-wide.
 const GAP_MS = { 'engine:brave': 1500, 'engine:duckduckgo': 1500, 'engine:bing': 500 };
+// Observed 2026-12-05: Brave stayed blocked >10 min after a burst and re-blocked on the
+// first two requests after unblocking; DuckDuckGo stayed on its anomaly page for hours.
+const BLOCK_MS = { 'engine:brave': 15 * 60_000, 'engine:duckduckgo': 30 * 60_000 };
 const nextSlot = globalThis[Symbol.for('alex.research.engine-pacing')] ??= new Map();
 async function paced(key, signal) {
   const gap = GAP_MS[key] ?? 0;
@@ -139,8 +142,10 @@ export function createEngines({ web, scheduled, fetchImpl = globalThis.fetch, en
     await pace(key, signal);
     return scheduled(key, signal, async () => {
       const response = await web.fetch({ url }, signal);
-      // DuckDuckGo answers 202 with an anomaly page when it throttles an address.
-      if (response.statusCode === 202 || response.statusCode === 429) throw Object.assign(new Error(`HTTP 429 (${key} throttled with ${response.statusCode})`), { code: 'RATE_LIMIT', retryAfterMs: 60000 });
+      // DuckDuckGo answers 202 with an anomaly page when it throttles an address. Both
+      // engines keep an address blocked for many minutes and each new request extends it,
+      // so the shared cooldown matches the observed block instead of retrying each minute.
+      if (response.statusCode === 202 || response.statusCode === 429) throw Object.assign(new Error(`HTTP 429 (${key} throttled with ${response.statusCode})`), { code: 'RATE_LIMIT', retryAfterMs: BLOCK_MS[key] ?? 60000 });
       if (response.statusCode < 200 || response.statusCode >= 300) throw new Error(`HTTP ${response.statusCode}`);
       return response.body.content;
     });
@@ -168,7 +173,7 @@ export function createEngines({ web, scheduled, fetchImpl = globalThis.fetch, en
     async duckduckgo(query, limit, signal) {
       const html = await page('engine:duckduckgo', `https://html.duckduckgo.com/html/?q=${encodeURIComponent(query)}`, signal);
       const items = parseDuckDuckGo(html);
-      if (!items.length && /anomaly|challenge/i.test(html)) throw Object.assign(new Error('HTTP 429 (DuckDuckGo anomaly page)'), { code: 'RATE_LIMIT', retryAfterMs: 60000 });
+      if (!items.length && /anomaly|challenge/i.test(html)) throw Object.assign(new Error('HTTP 429 (DuckDuckGo anomaly page)'), { code: 'RATE_LIMIT', retryAfterMs: BLOCK_MS['engine:duckduckgo'] });
       return { items: items.slice(0, limit) };
     },
     async bing(query, limit, signal) {
@@ -190,12 +195,12 @@ export function createEngines({ web, scheduled, fetchImpl = globalThis.fetch, en
     return target;
   }
 
-  async function discover(query, { limit = 10, site, signal, google = !site } = {}) {
+  async function discover(query, { limit = 10, site, signal, google = !site, brave = google } = {}) {
     const text = site ? `site:${site} ${query}` : query;
     // Each Google search is a Gemini request (~25 s, counts against the owner's
     // Antigravity quota) and Brave blocks bursts: site-restricted community lookups use
     // DuckDuckGo and Bing, which honour `site:`, and the same flag gates both.
-    const chosen = engines.filter(engine => !['google', 'brave'].includes(engine) || google);
+    const chosen = engines.filter(engine => (engine !== 'google' || google) && (engine !== 'brave' || (brave && !site)));
     const settled = await Promise.all(chosen.map(async engine => {
       try { return { engine, ...(await withTimeout(s => run[engine](text, limit, s), ENGINE_TIMEOUT[engine], signal, engine)) }; }
       catch (error) { return { engine, error }; }

@@ -157,3 +157,20 @@ test('a breadcrumb line sharing a paragraph with the title does not lead the pas
   assert.doesNotMatch(passage.text, /Assuntos|Início/);
   assert.match(passage.text, /O estudo da ANPD/);
 });
+
+test('Brave and DuckDuckGo blocks cool the engine for the observed block length', async () => {
+  const cooled = [];
+  const web = { search: async () => ({ sources: [] }), fetch: async ({ url }) => ({ statusCode: url.includes('brave') ? 429 : 202, body: { content: '' } }) };
+  const scheduled = async (key, _s, task) => { try { return await task(); } catch (error) { cooled.push([key, error.retryAfterMs]); throw error; } };
+  const discover = createEngines({ web, scheduled, engines: ['brave', 'duckduckgo'], pace: async () => {} });
+  await discover('x y');
+  assert.deepEqual(cooled.sort(), [['engine:brave', 900000], ['engine:duckduckgo', 1800000]]);
+});
+
+test('Brave runs only when asked for the primary phrasing', async () => {
+  const { discover, fetched } = engines({ 'www.bing.com': BING, 'html.duckduckgo.com': 202, 'search.brave.com': '' }, async () => ({ sources: [] }));
+  await discover('pricing', { brave: false });
+  assert.ok(fetched.every(url => !url.includes('brave.com')));
+  await discover('pricing');
+  assert.ok(fetched.some(url => url.includes('brave.com')));
+});

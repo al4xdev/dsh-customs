@@ -188,9 +188,9 @@ async function collect(store, run, queries, parentSignal, connectors, library, f
       budget.queries += affordable.length;
       const lists = await Promise.all(affordable.map(async (query, index) => {
         try {
-          // Google (a Gemini call) only for the first two phrasings; the keyless engines
-          // search them all.
-          const items = await operation(s => connector.search(query, { limit: config.resultsPerSource, signal: s, library, filters, reddit, google: index < GOOGLE_QUERIES_PER_ROUND }), signal, Math.min(config.operationTimeoutMs, left()));
+          // Google (a Gemini call) for the first two phrasings, Brave (blocks after two
+          // quick requests) for the first only; the other engines search them all.
+          const items = await operation(s => connector.search(query, { limit: config.resultsPerSource, signal: s, library, filters, reddit, google: index < GOOGLE_QUERIES_PER_ROUND, brave: index === 0 }), signal, Math.min(config.operationTimeoutMs, left()));
           if (!Array.isArray(items)) throw new Error('Connector returned invalid results');
           // Engines fail one by one; the source still delivers what the others found.
           for (const issue of items.issues ?? []) fault(source, 'search_partial', issue.error, { engine: issue.engine, query });

@@ -187,11 +187,11 @@ export function buildConnectors(web, deps) {
   };
   const indexed = (site, { read = true, limitations = [] } = {}) => ({
     capability: { mode: site ? 'web-index' : 'web', engines: deps.engines ?? ENGINES, limitations: site ? ['Found through public search engines; no authenticated API, complete thread or complete comments.', ...limitations] : ['Google (profile search backend), Brave, DuckDuckGo and Bing searched in parallel; keyless engines may throttle.'] },
-    async search(query, { limit, signal, google } = {}) {
+    async search(query, { limit, signal, google, brave } = {}) {
       signal?.throwIfAborted();
       const maxResults = count(limit, 8, 20);
       if (!maxResults) return [];
-      return discoveryResults(await discover(query, { limit: maxResults, site, signal, google: !site && google !== false }), site ? 'web-index' : 'web');
+      return discoveryResults(await discover(query, { limit: maxResults, site, signal, google: !site && google !== false, brave: !site && brave !== false && google !== false }), site ? 'web-index' : 'web');
     },
     ...(read ? { async read(item, { signal } = {}) { return readPage(item, signal, site ? ['HTTP page only; does not establish complete comments or thread coverage.'] : []); } } : {}),
   });

@@ -7,7 +7,8 @@
 - **Live research runs** (real Google through Antigravity with an in-memory credential copy, real `HttpFetchProvider`, temporary Git repository): `eu ai act digital omnibus high-risk delay 2027` read 5 pages (Gibson Dunn, The European Post, DLA Piper, two CSA notes) whose passages state the 2 December 2027 deadline and Regulation (EU) 2026/1744; `e2b vs daytona vs modal sandbox for ai agents` with `web`, `hackernews`, `reddit` read 5 comparison pages and a Show HN thread in 30–36 s; `ANPD guia orientativo inteligência artificial LGPD` read gov.br/anpd news pages and 3 Portuguese articles. Brave and DuckDuckGo were throttled during these runs and were reported per engine.
 - **Stress:** 2 MB hostile inputs for every parser and the passage selector. An unbounded anchor regex took 48 s on 200 000 unclosed brackets, which would freeze the DSH process; repetitions are now bounded (0.4 s) and per-page item counts capped.
 - One early combined run (before Google was removed from site searches) ended with `std::bad_alloc`. Three reruns of the same query and sources, including the old condition, completed normally under a 700 MB heap cap; the cause was not identified.
-- Offline suite: `node --test plugins/research/*.test.mjs tools/research-activation.test.mjs`, 125 passed.
+- After Brave unblocked (13:2x), a two-phrasing search drew 429 on its first two Brave requests 1.5 s apart, so Brave now gets one request per search and a 15-minute cooldown. A `.credentials.yaml` change seen during the runs dated from 13:24:37, when no smoke was running; the running Companion and dsh-tui processes own that file, and the smoke kept credentials in memory.
+- Offline suite: `node --test plugins/research/*.test.mjs tools/research-activation.test.mjs`, 129 passed.
 
 ## Fix: HN with Truncated JSON (Plan 123)
 
