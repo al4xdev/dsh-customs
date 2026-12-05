@@ -79,7 +79,7 @@ async function fixture(overrides = {}) {
 
 test('manifest pins the v0.20.2-based TUI fork and AGV4 quota-policy forks rather than historical workshop', async () => {
   const manifest = await loadForkManifest();
-  assert.equal(manifest.components[0].commit, 'ddd82acd10788247adf560f688f167aaa3802013');
+  assert.equal(manifest.components[0].commit, 'dfbfe82bf52412c3e22dcf7be9ae3ca10aaf755f');
   assert.equal(manifest.components[1].commit, '7983e26fa8086709e3126b4c795b6ce624ceab1d');
   assert.match(manifest.components[1].qualification, /committed-prebuilt/);
   assert.match(manifest.components[1].qualification, /quota-reset-24h/);

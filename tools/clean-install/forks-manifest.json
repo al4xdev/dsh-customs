@@ -8,7 +8,7 @@
       "package": "@deepseek-harness-tui/dsh-tui",
       "version": "0.20.2",
       "repository": "https://github.com/al4xdev/dsh-TUI.git",
-      "commit": "ddd82acd10788247adf560f688f167aaa3802013",
+      "commit": "dfbfe82bf52412c3e22dcf7be9ae3ca10aaf755f",
       "strategy": "source-compile",
       "submodule": {
         "path": "vendor/dsh-std",
