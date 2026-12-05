@@ -5,20 +5,15 @@ import {
   waitDuration,
   formatDuration,
   apply,
-  applyWithClock,
   normalizeWaitConfig,
-  resolveWaitTarget,
+  hasPendingNotices,
+  DEFAULT_IDLE_MAX_SECONDS,
   name,
   inject,
   DEFAULT_WAIT_SECONDS,
   MIN_WAIT_SECONDS,
   MAX_WAIT_SECONDS,
 } from './index.mjs';
-
-const UTC = (...parts) => Date.UTC(...parts);
-const SP = 'America/Sao_Paulo';
-const PEAK = UTC(2026, 9, 20, 2, 0); // Tue 02:00 UTC, inside 01:00-04:00
-const OPEN = UTC(2026, 9, 20, 4, 30); // Tue 04:30 UTC, between windows
 
 test('metadata exports match dsh plugin conventions', () => {
   assert.equal(name, 'alex-wait');
@@ -115,13 +110,14 @@ test('apply registers the wait tool in the context', async () => {
   apply(ctx);
   assert.ok(registeredTool, 'Tool should be registered');
   assert.equal(registeredTool.name, 'wait');
-  assert.ok(registeredTool.description.includes('Ends early as soon as a message arrives'));
-  assert.ok(registeredTool.description.includes('untilOffPeak'));
+  assert.ok(registeredTool.description.includes('ends the wait at once'));
+  assert.ok(registeredTool.description.includes('background job that exits when it is done'));
+  assert.ok(registeredTool.description.includes(`capped at ${DEFAULT_IDLE_MAX_SECONDS}s`));
   assert.ok(registeredTool.parameters.properties.seconds);
   assert.ok(registeredTool.parameters.properties.minutes);
   assert.ok(registeredTool.parameters.properties.hours);
-  assert.ok(registeredTool.parameters.properties.until);
-  assert.ok(registeredTool.parameters.properties.untilOffPeak);
+  assert.equal(registeredTool.parameters.properties.until, undefined);
+  assert.equal(registeredTool.parameters.properties.untilOffPeak, undefined);
   assert.ok(registeredTool.parameters.properties.reason);
 
   const exec = { signal: new AbortController().signal };
@@ -129,68 +125,66 @@ test('apply registers the wait tool in the context', async () => {
   assert.equal(result, 'Waited 0.02s (test execute).');
 });
 
-function toolFor(config, now) {
-  let registeredTool = null;
-  const ctx = { tools: { register(tool) { registeredTool = tool; } } };
-  applyWithClock(ctx, config, () => now);
-  return registeredTool;
+// A host with the job, subagent and agent services, holding `jobs` and `children`
+// (each child `{ id, status }`) for the agent `me`.
+function hostWith({ jobs = [], children = [] } = {}) {
+  const me = { id: 'me' };
+  const services = {
+    jobs: { list: owner => (owner === 'me' ? jobs : []) },
+    subagents: { listChildren: async owner => (owner === 'me' ? children.map(({ id }) => ({ kind: 'child', id })) : []) },
+    agents: { get: id => children.find(child => child.id === id) },
+  };
+  let tool;
+  const ctx = { tools: { register(t) { tool = t; } }, on() {}, get: key => services[key] };
+  return { ctx, me, services, tool: () => tool };
 }
 
-test('normalizeWaitConfig defaults the zone and validates overrides', () => {
-  const settings = normalizeWaitConfig({ timeZone: SP, holidays: ['2026-10-20'] });
-  assert.equal(settings.timeZone, SP);
-  assert.deepEqual([...settings.schedule.holidays], ['2026-10-20']);
-  assert.throws(() => normalizeWaitConfig({ timeZone: 'Mars/Olympus' }), /valid IANA zone/);
-  assert.throws(() => normalizeWaitConfig({ preMarginMs: -1 }), /non-negative/);
+test('normalizeWaitConfig defaults the idle cap and validates overrides', () => {
+  assert.deepEqual(normalizeWaitConfig(), { idleMaxSeconds: DEFAULT_IDLE_MAX_SECONDS });
+  assert.deepEqual(normalizeWaitConfig({ idleMaxSeconds: 30, timeZone: 'America/Sao_Paulo' }), { idleMaxSeconds: 30 });
+  assert.throws(() => normalizeWaitConfig({ idleMaxSeconds: 0 }), /idleMaxSeconds/);
+  assert.throws(() => normalizeWaitConfig({ idleMaxSeconds: '60' }), /idleMaxSeconds/);
 });
 
-test('resolveWaitTarget computes the hold from the shared peak schedule', () => {
-  const settings = normalizeWaitConfig({ timeZone: SP });
-  const peak = resolveWaitTarget({ untilOffPeak: true }, { nowMs: PEAK, settings });
-  assert.equal(peak.seconds, (UTC(2026, 9, 20, 4, 10) - PEAK) / 1000);
-  assert.match(peak.note, /off-peak in 2h10m \(01:10 America\/Sao_Paulo\)/);
-
-  const open = resolveWaitTarget({ untilOffPeak: true }, { nowMs: OPEN, settings });
-  assert.equal(open.seconds, 0);
-  assert.match(open.note, /already off-peak/);
+test('hasPendingNotices sees running jobs and running children, and admits when it cannot tell', async () => {
+  const signal = new AbortController().signal;
+  const idle = hostWith({ jobs: [{ status: 'exited' }], children: [{ id: 'c1', status: 'idle' }] });
+  assert.equal(await hasPendingNotices(idle.ctx, idle.me, signal), false);
+  const job = hostWith({ jobs: [{ status: 'running' }] });
+  assert.equal(await hasPendingNotices(job.ctx, job.me, signal), true);
+  const stopping = hostWith({ jobs: [{ status: 'stopping' }] });
+  assert.equal(await hasPendingNotices(stopping.ctx, stopping.me, signal), true);
+  const child = hostWith({ children: [{ id: 'c1', status: 'running' }] });
+  assert.equal(await hasPendingNotices(child.ctx, child.me, signal), true);
+  // No agent, no services, or a failing query: unknown, so the wait stays uncapped.
+  assert.equal(await hasPendingNotices(idle.ctx, undefined, signal), undefined);
+  assert.equal(await hasPendingNotices({ get: () => undefined }, idle.me, signal), undefined);
+  const broken = hostWith();
+  broken.services.subagents.listChildren = async () => { throw new Error('gone'); };
+  assert.equal(await hasPendingNotices(broken.ctx, broken.me, signal), undefined);
 });
 
-test('resolveWaitTarget resolves an explicit local clock time', () => {
-  const settings = normalizeWaitConfig({ timeZone: SP });
-  const target = resolveWaitTarget({ until: '01:10' }, { nowMs: PEAK, settings });
-  assert.equal(target.seconds, (UTC(2026, 9, 20, 4, 10) - PEAK) / 1000);
-  assert.match(target.note, /until 01:10 America\/Sao_Paulo/);
-  // No clock target means the plain duration form is untouched.
-  assert.equal(resolveWaitTarget({ seconds: 5 }, { nowMs: PEAK, settings }), undefined);
-  assert.throws(() => resolveWaitTarget({ until: '01:10', untilOffPeak: true }, { nowMs: PEAK, settings }), /cannot be combined/);
-  assert.throws(() => resolveWaitTarget({ until: 'later' }, { nowMs: PEAK, settings }), /expected HH:MM/);
+test('a long wait with nothing running is capped and says how to wait instead', async () => {
+  const host = hostWith({ jobs: [{ status: 'exited' }] });
+  apply(host.ctx, { idleMaxSeconds: 0.05 });
+  const started = Date.now();
+  const text = await host.tool().execute({ minutes: 20, reason: 'Gradle build' }, { agent: host.me, signal: new AbortController().signal });
+  assert.ok(Date.now() - started < 2000, 'capped, not 20 minutes');
+  assert.match(text, /^Waited 0\.05s \(Gradle build\)\. Capped from 1200s \(~20m\): nothing you started is running/);
+  assert.match(text, /background job/);
 });
 
-test('the tool waits for the reported peak target and says why', async () => {
-  const tool = toolFor({ timeZone: SP }, PEAK);
-  const controller = new AbortController();
-  const exec = { signal: controller.signal };
-  const promise = tool.execute({ untilOffPeak: true }, exec);
-  // Abort instead of really sleeping 2h10m: the tool must honor exec.signal.
-  setTimeout(() => controller.abort(new Error('user interrupted')), 10);
-  await assert.rejects(promise, /user interrupted/);
-});
-
-test('already off-peak returns a note instead of sleeping', async () => {
-  const tool = toolFor({ timeZone: SP }, OPEN);
-  const exec = { signal: new AbortController().signal };
-  const result = await tool.execute({ untilOffPeak: true }, exec);
-  assert.match(result, /Nothing to wait for: DeepSeek is already off-peak \(America\/Sao_Paulo\)\./);
-});
-
-test('an explicit until target near the clock waits and formats the reason', async () => {
-  const now = UTC(2026, 9, 20, 4, 9, 59, 500); // 04:09:59.5 UTC, half a second before 04:10
-  const tool = toolFor({ timeZone: 'UTC' }, now);
-  const exec = { signal: new AbortController().signal };
-  const result = await tool.execute({ until: '04:10', reason: 'peak window' }, exec);
-  assert.match(result, /^Waited 0\.5s/);
-  assert.match(result, /until 04:10 UTC/);
-  assert.match(result, /peak window/);
+test('a running job or child keeps the long wait, and a wait under the cap is untouched', async () => {
+  for (const state of [{ jobs: [{ status: 'running' }] }, { children: [{ id: 'c1', status: 'running' }] }]) {
+    const host = hostWith(state);
+    apply(host.ctx, { idleMaxSeconds: 0.01 });
+    const controller = new AbortController();
+    const pending = host.tool().execute({ seconds: 0.2 }, { agent: host.me, signal: controller.signal });
+    assert.equal(await pending, 'Waited 0.2s.');
+  }
+  const host = hostWith();
+  apply(host.ctx, { idleMaxSeconds: 0.5 });
+  assert.equal(await host.tool().execute({ seconds: 0.05 }, { agent: host.me, signal: new AbortController().signal }), 'Waited 0.05s.');
 });
 
 test('a message queued for the waiting agent ends the wait at once; other agents and quiet sources do not', async () => {

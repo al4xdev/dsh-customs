@@ -1,11 +1,4 @@
 import { defineTool, stringOutput, assertActive } from '../common.mjs';
-import {
-  formatClock,
-  describeGate,
-  gateAt,
-  nextClockOccurrence,
-  normalizeSchedule,
-} from './schedule.mjs';
 
 export const name = 'alex-wait';
 export const inject = ['tools'];
@@ -82,60 +75,44 @@ export function parseWaitArgs(args = {}) {
   return { seconds: totalSeconds, reason };
 }
 
+export const DEFAULT_IDLE_MAX_SECONDS = 120;
+
 /**
- * Validate the clock-facing configuration (time zone plus the peak schedule
- * shared with the alex-peak-gate middleware).
+ * Validate the plugin config. `idleMaxSeconds` caps a wait that nothing but the timer
+ * (or the owner) can end; the clock-target keys of older configs are ignored.
  */
 export function normalizeWaitConfig(config = {}) {
-  const timeZone = config.timeZone ?? Intl.DateTimeFormat().resolvedOptions().timeZone;
-  try {
-    new Intl.DateTimeFormat('en-GB', { timeZone }).format(0);
-  } catch {
-    throw new Error(`wait: timeZone ${JSON.stringify(timeZone)} is not a valid IANA zone`);
+  const idleMaxSeconds = config.idleMaxSeconds ?? DEFAULT_IDLE_MAX_SECONDS;
+  if (typeof idleMaxSeconds !== 'number' || !Number.isFinite(idleMaxSeconds)
+    || idleMaxSeconds < MIN_WAIT_SECONDS || idleMaxSeconds > MAX_WAIT_SECONDS) {
+    throw new Error(`wait: idleMaxSeconds must be a number between ${MIN_WAIT_SECONDS} and ${MAX_WAIT_SECONDS}`);
   }
-  return {
-    timeZone,
-    schedule: normalizeSchedule({
-      peakWindowsUtc: config.peakWindowsUtc,
-      weekdaysOnly: config.weekdaysOnly,
-      holidays: config.holidays,
-      preMarginMs: config.preMarginMs,
-      postMarginMs: config.postMarginMs,
-    }),
-  };
+  return { idleMaxSeconds };
 }
 
 /**
- * Resolve clock-shaped targets (`until`, `untilOffPeak`) without guessing:
- * both name an instant, so the tool reports the resume clock time instead of
- * making the model do timezone arithmetic.
- * @param args - raw tool arguments.
- * @param context - `{ nowMs, settings }` from {@link normalizeWaitConfig}.
- * @returns `{ seconds, note }` for clock targets, or `undefined` when the call
- * is the plain duration form.
+ * Whether something the waiting agent started can still end the wait with a notice:
+ * a running background job it owns, or a running child agent.
+ * @param ctx - plugin context; services are looked up lazily, as dsh-tool-jobs does.
+ * @param agent - `exec.agent` of the waiting call.
+ * @param signal - the turn's abort signal, forwarded to the child listing.
+ * @returns `true`/`false`, or `undefined` when the host cannot tell (no agent, a
+ * missing service or a failed query): then the wait is left uncapped.
  */
-export function resolveWaitTarget(args = {}, context) {
-  const { nowMs, settings } = context;
-  const wantsOffPeak = args.untilOffPeak === true;
-  const explicitUntil = args.until ?? undefined;
-  if (wantsOffPeak && explicitUntil !== undefined) {
-    throw new Error('until and untilOffPeak cannot be combined');
+export async function hasPendingNotices(ctx, agent, signal) {
+  const id = agent?.id;
+  if (id === undefined) return undefined;
+  const jobs = ctx.get?.('jobs'), subagents = ctx.get?.('subagents'), agents = ctx.get?.('agents');
+  if (jobs === undefined || (subagents !== undefined && agents === undefined)) return undefined;
+  try {
+    if (jobs.list(id).some(job => job.status === 'running' || job.status === 'stopping')) return true;
+    if (subagents === undefined) return false;
+    // One-shot children are listed too; list_agents only hides them from the model.
+    const children = await subagents.listChildren(id, signal);
+    return children.some(child => child.kind !== 'diagnostic' && agents.get(child.id)?.status === 'running');
+  } catch {
+    return undefined;
   }
-  if (wantsOffPeak) {
-    const gate = gateAt(nowMs, settings.schedule);
-    if (!gate.gated) {
-      return { seconds: 0, note: `DeepSeek is already off-peak (${settings.timeZone})` };
-    }
-    return { seconds: (gate.resumeAt - nowMs) / 1000, note: describeGate(gate, settings.timeZone) };
-  }
-  if (explicitUntil !== undefined) {
-    const target = nextClockOccurrence(explicitUntil, nowMs, settings.timeZone);
-    return {
-      seconds: (target - nowMs) / 1000,
-      note: `until ${formatClock(target, settings.timeZone)} ${settings.timeZone}`,
-    };
-  }
-  return undefined;
 }
 
 // dsh aborts a turn with a plain reason object (`{ kind: 'user' }` when the owner
@@ -203,11 +180,6 @@ function senderOf(message) {
 }
 
 export function apply(ctx, config = {}) {
-  return applyWithClock(ctx, config, Date.now);
-}
-
-// Explicit test seam: clock targets must be provable without sleeping.
-export function applyWithClock(ctx, config = {}, clock) {
   const settings = normalizeWaitConfig(config);
   // The wait used to sleep through the very message it was waiting for: in 158 of 639
   // waits (200 sessions) a subagent report, job notice or owner message arrived during
@@ -230,27 +202,21 @@ export function applyWithClock(ctx, config = {}, clock) {
     defineTool({
       name: 'wait',
       description:
-        'Pause for up to 24 hours. Ends early as soon as a message arrives for you (a subagent report, a background job notice, the user), so it is how to hold while your subagents or jobs run when a goal is active: ending the turn then starts another goal round at once. Also for things outside this session (a server starting, a port opening). `until` waits for the next local HH:MM; `untilOffPeak` until DeepSeek\'s off-peak window.',
+        'Pause until a message arrives for you or the timer runs out. A subagent report, a background job notice or the user ends the wait at once, so it is how to hold while your subagents or jobs run when a goal is active: ending the turn then starts another goal round at once. '
+        + 'To wait for something outside this session (a build, a CI run, a download, a server starting), start a background job that exits when it is done (`gh run watch`, `until curl -sf URL; do sleep 2; done`) and wait for its notice; a guessed duration is either too short or keeps the user waiting. '
+        + `With nothing you started still running, a wait is capped at ${settings.idleMaxSeconds}s.`,
       parameters: {
         seconds: {
           type: 'number',
-          description: `Duration to wait in seconds (e.g. 1, 2.5, 10, 300). Minimum ${MIN_WAIT_SECONDS}s, maximum ${MAX_WAIT_SECONDS}s (24h). Defaults to ${DEFAULT_WAIT_SECONDS}s.`,
+          description: `Longest time to wait, in seconds (e.g. 10, 300). Minimum ${MIN_WAIT_SECONDS}s, maximum ${MAX_WAIT_SECONDS}s (24h). Defaults to ${DEFAULT_WAIT_SECONDS}s.`,
         },
         minutes: {
           type: 'number',
-          description: 'Alternative duration in minutes (e.g. 5, 30, 60). Converted to seconds.',
+          description: 'Alternative longest time in minutes (e.g. 5, 30, 60).',
         },
         hours: {
           type: 'number',
-          description: 'Alternative duration in hours (e.g. 1, 2, 8). Maximum 24 hours.',
-        },
-        until: {
-          type: 'string',
-          description: 'Wait until the next occurrence of this local clock time, 24h HH:MM (e.g. "01:10"). Computed in the configured time zone; use it instead of guessing a duration.',
-        },
-        untilOffPeak: {
-          type: 'boolean',
-          description: 'Wait until DeepSeek\'s off-peak price window opens (peak hours are 01:00-04:00 and 06:00-10:00 UTC, Monday to Friday). Returns immediately with a note when already off-peak.',
+          description: 'Alternative longest time in hours (e.g. 1, 8). Up to 24.',
         },
         reason: {
           type: 'string',
@@ -260,17 +226,15 @@ export function applyWithClock(ctx, config = {}, clock) {
       output: stringOutput,
       async execute(args, exec) {
         assertActive(exec);
-        const target = resolveWaitTarget(args, { nowMs: clock(), settings });
-        if (target !== undefined) {
-          if (target.seconds <= 0) return `Nothing to wait for: ${target.note}.`;
-          if (target.seconds > MAX_WAIT_SECONDS) {
-            throw new Error(`That clock target is ${formatDuration(target.seconds)} away, beyond the ${MAX_WAIT_SECONDS}s (24h) limit.`);
-          }
-          const reason = args.reason ? `${args.reason}; ${target.note}` : target.note;
-          return waitDuration(target.seconds, reason, exec.signal, onWakeFor(exec.agent));
-        }
         const { seconds, reason } = parseWaitArgs(args);
-        return waitDuration(seconds, reason, exec.signal, onWakeFor(exec.agent));
+        // Long timer-only waits were the ones the owner cut with Esc (release workflows,
+        // Gradle and Docker builds asked for 8-20 min): with no job or child to post a
+        // notice, cap them so the agent checks back instead of parking the session.
+        const capped = seconds > settings.idleMaxSeconds
+          && await hasPendingNotices(ctx, exec.agent, exec.signal) === false;
+        const text = await waitDuration(capped ? settings.idleMaxSeconds : seconds, reason, exec.signal, onWakeFor(exec.agent));
+        if (!capped || !text.startsWith('Waited ')) return text;
+        return `${text} Capped from ${formatDuration(seconds)}: nothing you started is running, so no notice could end this wait. To wait for an outside process, run it as a background job and wait for its notice.`;
       },
     })
   );

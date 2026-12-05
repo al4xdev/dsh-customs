@@ -18,7 +18,7 @@ Without a native `wait` tool, LLMs fall into destructive patterns:
 2. **Busy-polling across turns**:
    The model issues rapid `curl` or `read` calls across dozens of turns, burning hundreds of thousands of tokens, flooding session logs, and frequently provoking the user to hit interrupt (`Interrupted · What should DeepSeek do instead?`).
 3. **Shell while-loops**:
-   Spawning scripts like `while ! nc -z ...; do sleep 1; done` that hang invisibly until killed.
+   Running scripts like `while ! nc -z ...; do sleep 1; done` in the foreground, where they hang invisibly until killed. As a background job the same loop is the right tool: its exit notice ends a `wait` the moment the port opens.
 
 ### Ends at the first message for the agent (2026-11-13)
 
@@ -33,41 +33,44 @@ This is what makes `wait` the right call under an active goal: ending the turn t
 starts the next goal round at once (the round driver does not look at running children),
 so a model holding for subagents would otherwise burn empty rounds.
 
+### Capped when nothing can end it (2026-12-04)
+
+A wait longer than `idleMaxSeconds` (default `120`) is cut to that cap when the waiting
+agent has no running background job and no running child agent: nothing could post a
+notice, so only the timer or the owner would end it. The result says so and points the
+model to the event-driven form: run the awaited process as a background job that exits
+when it is done (`gh run watch`, `until curl -sf URL; do sleep 2; done`) and wait for its
+notice. When the host cannot tell (no `jobs`/`subagents`/`agents` service, no calling
+agent, a failed query) the wait stays uncapped.
+
+Why: in the month before this change (208 sessions, 77 waits), waits that a notice could
+end used 22% of the requested time on average, but the 8 waits the owner cut with Esc
+were all long timers on outside processes: release workflows (480-600s), Gradle and
+Docker builds (900-1200s), model downloads.
+
+The clock targets `until` and `untilOffPeak` were removed in the same change: no call
+used them that month, and `alex-peak-gate` already holds DeepSeek requests during peak
+hours. `schedule.mjs` stays here as the schedule module of `plugins/peak-gate`.
+
 ---
 
 ## Tool Specification
 
 - **Tool Name**: `wait`
-- **Profiles**: Enabled across all profiles (`web`, `headless`, `tui`, `dsh-tui`, `companion`).
+- **Profiles**: `dsh-tui`, `companion`.
 - **Parameters**:
-  - `seconds` (`number`, optional): Duration to wait in seconds (e.g. `2.5`, `15`, `300`). Defaults to `1`.
-  - `minutes` (`number`, optional): Alternative duration in minutes (e.g. `5`, `30`). Converted automatically.
-  - `hours` (`number`, optional): Alternative duration in hours (e.g. `1`, `8`). Up to `24` hours.
-  - `until` (`string`, optional): Wait until the next occurrence of a local `HH:MM` clock time (e.g. `"01:10"`). Resolved in the configured time zone, so the model never has to do timezone arithmetic.
-  - `untilOffPeak` (`boolean`, optional): Wait until DeepSeek's off-peak price window opens. Uses the same schedule module as the `alex-peak-gate` middleware, so a manual pause and an enforced one agree to the minute. Returns a note immediately when already off-peak.
+  - `seconds` (`number`, optional): Longest time to wait, in seconds (e.g. `10`, `300`). Defaults to `1`.
+  - `minutes` (`number`, optional): Alternative longest time in minutes.
+  - `hours` (`number`, optional): Alternative longest time in hours, up to `24`.
   - `reason` (`string`, optional): Human-readable explanation of why the wait is occurring (e.g. `"Waiting for Vite server on port 5173"`).
-  - `until` and `untilOffPeak` are mutually exclusive.
+- **Config**: `idleMaxSeconds` (default `120`), the cap described above.
 - **Execution bounds**:
   - Minimum: `0.01s` (10ms)
-  - Maximum: `86400s` (24 hours)
-- **Output**: Clean confirmation string:
+  - Maximum: `86400s` (24 hours), or `idleMaxSeconds` with nothing running
+- **Output**:
   - `Waited 5s (Waiting for Vite server on port 5173).`
-  - `Waited 300s (~5m) (Waiting for database schema migration).`
-  - `Waited 7800s (~2.2h) (off-peak in 2h10m (01:10 America/Sao_Paulo)).`
-
-### Peak windows (`untilOffPeak`)
-
-`schedule.mjs` is the single source of the schedule, shared with
-`plugins/peak-gate`:
-
-> Peak hours are `01:00-04:00` and `06:00-10:00` UTC, Monday to Friday,
-> excluding Chinese public holidays. Everything else is off-peak, and peak
-> tokens cost double. — [Models & Pricing](https://api-docs.deepseek.com/quick_start/pricing)
-
-`holidays` accepts Beijing-local `YYYY-MM-DD` dates and defaults to empty,
-which over-triggers on a real holiday (wasted idle time, never wasted money).
-In `America/Sao_Paulo` the shipped windows are 22:00-01:00 (Sun-Thu nights) and
-03:00-07:00 (Mon-Fri), plus the configured pre/post margins.
+  - `Wait ended early after 42s: a subagent message arrived for you and follows (critic running).`
+  - `Waited 120s (~2m) (Gradle build). Capped from 1200s (~20m): nothing you started is running, ...`
 - **Cancellation**:
   - Directly bound to the turn's `AbortSignal` (`exec.signal`).
   - If the user presses `Esc` or `Ctrl+C`, the timer is immediately cleared and the call is rejected with the abort reason without leaving hanging timers or orphan processes.
