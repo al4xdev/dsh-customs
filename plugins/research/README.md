@@ -27,6 +27,8 @@ Native research orchestrator tool with parallel collection, mandatory reading, p
 
 **X**: found through the keyless engines with `site:x.com`; never read, because x.com needs JavaScript and a login. Snippets only.
 
+**Pages research cannot read**: a hit whose read was refused (401/403/429, Reddit's pause), that is JavaScript-only or a challenge, and every X hit, carries `needs_browser` with its reason; the round result lists them with a `browser_next` hint. The agent can open them with the `browser` tool's agent profile (the owner solves a captcha or logs in once in a visible window, and the cookies persist), preferably one site search page instead of many threads, and save the text with `research {action:"import", run_id, url, content}`. Imported text becomes `browser_page` evidence of the run, with passages ranked against the run's last query (or `query`), up to 200 000 characters. A 404 or timeout is not marked.
+
 ## Limits and Failures
 
 Owner ceilings: 180 cumulative seconds, 40 reads, 30 searches, six rounds, 16 results and 8 reads per source, 40 comments, 60 seconds per operation; per engine 45 s (Google), 30 s (Brave), 20 s (DuckDuckGo, Bing). MCP connectors have an internal 25-second deadline. The agent may lower limits, never raise them.

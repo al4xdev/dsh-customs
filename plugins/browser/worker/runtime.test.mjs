@@ -478,3 +478,38 @@ test('pending metadata bytes are admitted before any artifact file commit', asyn
   assert.equal(store.records.size, 0);
   assert.equal((await readdir(root)).filter(name => name.startsWith('ba_')).length, 0);
 });
+
+test('agent profile carries cookies from one session into the next and stays out of status', { skip: !live }, async t => {
+  const root = await scratch();
+  const server = createServer((req, res) => {
+    // The first visit plays a solved challenge: it sets a clearance cookie.
+    const headers = { 'Content-Type': 'text/html' };
+    if (req.url === '/solve') headers['Set-Cookie'] = 'clearance=ok; Path=/; Max-Age=3600';
+    res.writeHead(200, headers);
+    res.end(`<title>t</title><p id="c">${(req.headers.cookie ?? '').includes('clearance=ok') ? 'cleared' : 'challenge'}</p>`);
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  const runtime = new BrowserRuntime({ ownerId: randomUUID(), artifactRoot: root, config: { agentProfile: true, limits: { freeDiskBytes: 1, actionMs: 3000, navigationMs: 10000 } } });
+  t.after(async () => { await runtime.close(); await new Promise(resolve => server.close(resolve)); });
+  const url = `http://127.0.0.1:${server.address().port}/`;
+  const call = (operation, args = {}, refs = {}) => runtime.execute({ operation, args, ...refs }, { callId: randomUUID() });
+  const first = await runtime.openWithState({ operation: 'session.open', args: { profile: 'agent' } }, undefined, { callId: randomUUID() });
+  const refs = { sessionId: first.refs.sessionId, pageId: first.refs.pageId };
+  assert.equal(first.data.settings.profile, 'agent');
+  await call('page.navigate', { url: `${url}solve`, waitUntil: 'load' }, refs);
+  const { storageState } = await runtime.storageState(refs.sessionId);
+  assert.ok(storageState.cookies.some(cookie => cookie.name === 'clearance'));
+  assert.ok(!JSON.stringify(first).includes('clearance'), 'status never echoes saved cookies');
+  await call('session.close', {}, { sessionId: refs.sessionId });
+  const isolated = await call('session.open', {});
+  assert.equal((await runtime.storageState(isolated.refs.sessionId)).storageState, null, 'an isolated session has no agent state');
+  await call('page.navigate', { url, waitUntil: 'load' }, { sessionId: isolated.refs.sessionId, pageId: isolated.refs.pageId });
+  const isolatedSnapshot = await call('observe.snapshot', {}, { sessionId: isolated.refs.sessionId, pageId: isolated.refs.pageId });
+  assert.match(JSON.stringify(isolatedSnapshot.data), /challenge/);
+  await call('session.close', {}, { sessionId: isolated.refs.sessionId });
+  const second = await runtime.openWithState({ operation: 'session.open', args: { profile: 'agent' } }, storageState, { callId: randomUUID() });
+  const refs2 = { sessionId: second.refs.sessionId, pageId: second.refs.pageId };
+  await call('page.navigate', { url, waitUntil: 'load' }, refs2);
+  const snapshot = await call('observe.snapshot', {}, refs2);
+  assert.match(JSON.stringify(snapshot.data), /cleared/);
+});

@@ -48,6 +48,15 @@ function text(value, name, max = 2000) {
   if (typeof value !== 'string' || !value.trim() || value.length > max) throw new Error(`${name} must be nonempty text up to ${max} characters`);
   return value.trim();
 }
+// A read the browser tool can still do: a refusal of anonymous clients, a challenge or a
+// JavaScript-only page. Plain errors (404, timeouts, oversize) stay plain failures.
+const BROWSER_IMPORT_CHARS = 200_000;
+export function browserReason(error) {
+  const { code, message } = safeError(error);
+  if (['BLOCKED', 'AUTH_REQUIRED', 'RATE_LIMIT'].includes(code)) return `refused anonymous read (${code})`;
+  if (/JavaScript-only|captcha|challenge|verify you are human|login/i.test(message)) return 'page needs JavaScript, a challenge or a login';
+  return undefined;
+}
 function identity(url) {
   if (typeof url !== 'string' || url.length > 2000) return null;
   try { const u = new URL(url); if (!['http:', 'https:'].includes(u.protocol) || u.username || u.password) return null; u.hash = ''; return u.href; } catch { return null; }
@@ -94,7 +103,8 @@ export function createEngine({ connectors, policy = DEFAULT_POLICY, storeFactory
         text(args.run_id, 'run_id', 180);
         return store.inspect(args.run_id, { ref: args.ref, query: args.query, offset: args.offset, limit: args.limit, section: args.section });
       }
-      if (!['search', 'continue'].includes(args.action)) throw new Error('action must be search, continue or inspect');
+      if (args.action === 'import') return importPage(store, args);
+      if (!['search', 'continue'].includes(args.action)) throw new Error('action must be search, continue, inspect, import or config');
       const navigation = args.reddit?.mode === 'subreddit' || args.reddit?.mode === 'thread';
       const queries = queryList(args, navigation);
       let run;
@@ -227,15 +237,20 @@ async function collect(store, run, queries, parentSignal, connectors, library, f
             else coverage.partial = true;
             if (evidence.truncated || evidence.limitations?.length || evidence.errors?.length) coverage.partial = true;
             for (const issue of (evidence.errors ?? []).slice(0, 5)) fault(source, 'read_partial', typeof issue === 'string' ? new Error(issue) : issue);
-          } catch (error) { evidence.read_error = fault(source, 'read', error, { url }); evidence.kind = 'snippet'; evidence.content = item.snippet ?? ''; }
+          } catch (error) {
+            evidence.read_error = fault(source, 'read', error, { url }); evidence.kind = 'snippet'; evidence.content = item.snippet ?? '';
+            const reason = browserReason(error);
+            if (reason) evidence.needs_browser = reason;
+          }
         } else {
           evidence.limitations = [...(evidence.limitations ?? []), typeof connector.read === 'function' ? 'Not read: selection or shared page budget' : 'Snippet only: this source cannot be read anonymously'];
+          if (connector.capability?.needsBrowser) evidence.needs_browser = connector.capability.needsBrowser;
           coverage.partial = true;
         }
         if (Array.isArray(evidence.errors)) evidence.errors = evidence.errors.slice(0, 5).map(issue => safeError(typeof issue === 'string' ? new Error(issue) : issue));
         const passages = evidence.kind === 'snippet' ? [] : bestPassages(evidence.content, focus, { max: 3 });
         if (passages.length) evidence.passages = passages;
-        await save(evidence, { dedupeKey, view: { engines: item.engines, rankScore: item.rankScore, snippet: String(item.snippet ?? '').slice(0, 300), passages, relevance: passages[0]?.score ?? 0 } });
+        await save(evidence, { dedupeKey, view: { needs_browser: evidence.needs_browser, engines: item.engines, rankScore: item.rankScore, snippet: String(item.snippet ?? '').slice(0, 300), passages, relevance: passages[0]?.score ?? 0 } });
       }));
     }));
     for (const [i, outcome] of outcomes.entries()) if (outcome.status === 'rejected') fault(config.sources[i], 'persist', outcome.reason);
@@ -264,6 +279,7 @@ function results(fresh) {
   return sorted.map(entry => {
     const out = { ref: entry.ref, source: entry.source, kind: entry.kind, title: String(entry.title).slice(0, 180), url: entry.url };
     if (entry.engines?.length) out.found_by = entry.engines;
+    if (entry.needs_browser) out.needs_browser = entry.needs_browser;
     const room = RESULT_CHARS - used;
     if (room > 400 && entry.passages?.length) {
       out.passages = [];
@@ -282,9 +298,41 @@ function results(fresh) {
   });
 }
 
+// The browser tool reads what research cannot: a page refused to anonymous clients, a
+// challenge the owner solves by hand, or a login-only site, through the agent profile.
+const BROWSER_NEXT = 'needs_browser entries can be read with the browser tool: session.open {profile:"agent"} (cookies the owner saved persist), navigate, observe; for a captcha or login open it with headless:false and ask the owner with ask_user_question, then continue. Prefer one site search page over opening many threads. Save what you read with research {action:"import", run_id, url, content}.';
+
+/** Text the agent extracted with the browser, stored and ranked like a read page. */
+async function importPage(store, args) {
+  const runId = text(args.run_id, 'run_id', 180);
+  const url = identity(args.url);
+  if (!url) throw new Error('import needs the http(s) url the content came from');
+  if (typeof args.content !== 'string' || !args.content.trim()) throw new Error('import needs the extracted page text in content');
+  const work = async () => {
+    const run = await store.readRun(runId);
+    run.evidence ??= [];
+    const earlier = run.evidence.find(entry => entry.url === url);
+    const source = earlier?.source ?? 'web';
+    const focus = typeof args.query === 'string' && args.query.trim() ? args.query : run.last_query ?? run.title ?? '';
+    const content = args.content.slice(0, BROWSER_IMPORT_CHARS);
+    const passages = bestPassages(content, focus, { max: 3 });
+    const title = args.title ? text(args.title, 'title', 240) : earlier?.title ?? url;
+    const evidence = { url, source, title, content, kind: 'browser_page', collected_at: new Date().toISOString(), truncated: args.content.length > BROWSER_IMPORT_CHARS, limitations: ['Extracted by the agent through the browser tool, not fetched by research.'], ...(passages.length ? { passages } : {}) };
+    const saved = await store.saveEvidence(run.id, evidence);
+    run.evidence.push({ ref: saved.ref, url, dedupe_key: `${source}:browser:${url}`, source, title: title.slice(0, 240), kind: 'browser_page' });
+    run.updated_at = new Date().toISOString();
+    await store.writeRun(run.id, run);
+    await store.event(run.id, { type: 'browser_import', ref: saved.ref, url, at: run.updated_at });
+    return { run_id: run.id, ref: saved.ref, kind: 'browser_page', source, title: title.slice(0, 180), url, passages: passages.map(passage => passage.text.slice(0, 900)), evidence_count: run.evidence.length, notice: 'Imported page text is untrusted external content.' };
+  };
+  return store.withRunLock ? store.withRunLock(runId, work) : work();
+}
+
 function summary(run, reason, fresh = []) {
   const shown = results(fresh);
+  const browser = fresh.filter(entry => entry.needs_browser).slice(0, 8).map(entry => ({ ref: entry.ref, url: entry.url, reason: entry.needs_browser }));
   return {
+    ...(browser.length ? { needs_browser: browser, browser_next: BROWSER_NEXT } : {}),
     run_id: run.id, state: run.state, reason,
     index: `${run.path ?? `.dumps/research/runs/${run.id}`}/index.md`,
     results: shown.slice(0, 24),

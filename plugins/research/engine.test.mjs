@@ -180,3 +180,50 @@ test('query limits and config_id with inline settings are rejected', async () =>
   await assert.rejects(f.call({ action: 'search', query: 'a', depth: 'huge' }), /depth must be/);
   assert.throws(() => configure({ depth: 'deep', resultsPerSource: 99 }), /resultsPerSource/);
 });
+
+test('refused and login-only pages are marked for the browser, plain failures are not', async () => {
+  const f = fixture({
+    web: connector('web', {
+      async search() { return [{ url: 'https://a.example/blocked', title: 'a', snippet: 's' }, { url: 'https://b.example/gone', title: 'b', snippet: 's' }, { url: 'https://c.example/js', title: 'c', snippet: 's' }]; },
+      async read(item) {
+        if (item.url.includes('blocked')) throw new Error('HTTP 403');
+        if (item.url.includes('js')) throw new Error('Page has almost no extractable text (JavaScript-only or blocked)');
+        throw new Error('HTTP 404');
+      },
+    }),
+    x: connector('x', { capability: { mode: 'web-index', needsBrowser: 'x.com needs JavaScript and a login' }, read: undefined, async search() { return [{ url: 'https://x.com/u/status/1', title: 'post', snippet: 's' }]; } }),
+  });
+  const result = await f.call({ action: 'search', sources: ['web', 'x'], query: 'topic' });
+  const marked = Object.fromEntries(result.needs_browser.map(entry => [new URL(entry.url).host, entry.reason]));
+  assert.match(marked['a.example'], /refused/);
+  assert.match(marked['c.example'], /JavaScript/);
+  assert.match(marked['x.com'], /login/);
+  assert.equal(marked['b.example'], undefined);
+  assert.match(result.browser_next, /import/);
+  assert.ok(result.results.find(entry => entry.url.includes('blocked')).needs_browser);
+});
+
+test('a search with nothing blocked carries no browser hint', async () => {
+  const f = fixture({ web: connector('web') });
+  const result = await f.call({ action: 'search', sources: ['web'], query: 'topic' });
+  assert.equal(result.needs_browser, undefined);
+  assert.equal(result.browser_next, undefined);
+});
+
+test('import stores browser text as ranked evidence of the run', async () => {
+  const f = fixture({ web: connector('web', { async search() { return [{ url: 'https://www.reddit.com/r/x/search?q=sandbox', title: 'reddit search', snippet: 's' }]; }, async read() { throw new Error('HTTP 403'); } }) });
+  const run = await f.call({ action: 'search', sources: ['web'], query: 'agent sandbox escape' });
+  const content = ['Menu', 'Login', 'One thread argues the agent sandbox escape came from a writable mount shared with the host, and the fix was a read-only bind of the workspace parent.', 'Unrelated footer text about cookies and privacy settings for this website.'].join('\n\n');
+  const imported = await f.call({ action: 'import', run_id: run.run_id, url: 'https://www.reddit.com/r/x/search?q=sandbox#top', content });
+  assert.equal(imported.kind, 'browser_page');
+  assert.equal(imported.source, 'web');
+  assert.equal(imported.url, 'https://www.reddit.com/r/x/search?q=sandbox');
+  assert.equal(imported.title, 'reddit search');
+  assert.match(imported.passages[0], /writable mount/);
+  assert.equal(imported.evidence_count, 2);
+  const stored = f.evidence.get(imported.ref);
+  assert.equal(stored.content, content);
+  assert.match(stored.limitations[0], /browser tool/);
+  await assert.rejects(f.call({ action: 'import', run_id: run.run_id, url: 'file:///etc/passwd', content: 'x' }), /url/);
+  await assert.rejects(f.call({ action: 'import', run_id: run.run_id, url: 'https://a.example/', content: ' ' }), /content/);
+});

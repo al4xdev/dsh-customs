@@ -102,7 +102,7 @@ export class SessionManager {
     try { return await this.browserStarting; }
     finally { this.browserStarting = null; }
   }
-  async open(args = {}) {
+  async open(args = {}, { storageState } = {}) {
     if ([...this.sessions.values()].filter(session => ['ready', 'starting', 'replacing'].includes(session.state)).length >= (this.limits.sessions ?? 2)) fail('LIMIT_EXCEEDED', 'Owned session limit reached.');
     while (this.sessions.size >= 16) {
       const retired = [...this.sessions.values()].find(session => ['closed', 'failed'].includes(session.state));
@@ -117,7 +117,10 @@ export class SessionManager {
     const session = { sessionId: `bs_${randomUUID()}`, generation: 1, state: 'starting', context: null, pages: new Map(), settings: { engine, headless, ...options }, originalArgs: structuredClone(args), captures: new Set(), pendingActions: new Set(), idleTimer: null };
     this.sessions.set(session.sessionId, session);
     try {
-      session.context = await browser.newContext(options);
+      // The agent profile's saved cookies/localStorage arrive from the host; they stay out of
+      // session.settings so status results never echo them to the model.
+      if (args.profile === 'agent') session.settings.profile = 'agent';
+      session.context = await browser.newContext(args.profile === 'agent' && storageState ? { ...options, storageState } : options);
       if (this.stopping) fail('BACKEND_UNAVAILABLE', 'Browser runtime closed during context startup.');
       session.context.setDefaultTimeout(this.limits.actionMs ?? 5000);
       session.context.setDefaultNavigationTimeout(this.limits.navigationMs ?? 30000);
@@ -249,15 +252,23 @@ export class SessionManager {
   async replace(session, args = {}) {
     if (session.captures.size && !args.finalizeFirst) fail('INVALID_STATE', 'Finalize active captures before replacing the context.');
     const previousGeneration = session.generation;
-    await this.close(session.sessionId);
     const nextArgs = { ...session.originalArgs, ...args };
     delete nextArgs.finalizeFirst;
-    const replacement = await this.open(nextArgs);
+    if (nextArgs.profile === 'agent' && session.settings.profile !== 'agent') fail('INVALID_ARGS', 'Open a new session with profile "agent" instead of replacing an isolated one.');
+    // A replaced agent context carries its current cookies into the new identity.
+    const storageState = session.settings.profile === 'agent' ? await this.storageState(session) : undefined;
+    await this.close(session.sessionId);
+    const replacement = await this.open(nextArgs, { storageState });
     this.sessions.delete(replacement.session.sessionId);
     replacement.session.sessionId = session.sessionId;
     replacement.session.generation = previousGeneration + 1;
     this.sessions.set(session.sessionId, replacement.session);
     return replacement;
+  }
+  /** Cookies and localStorage of an agent-profile session, for the host to persist. */
+  async storageState(session) {
+    if (session.settings.profile !== 'agent' || session.state !== 'ready' || !session.context) return undefined;
+    return session.context.storageState();
   }
   async closeBrowser() {
     if (this.browserStarting) await this.browserStarting.catch(() => {});

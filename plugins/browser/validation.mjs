@@ -113,6 +113,9 @@ function semanticArgs(request, descriptor, config) {
   if (['session.open', 'session.replace'].includes(request.operation)) {
     if (!config.allowedEngines.includes(args.engine)) fail('POLICY_DENIED', 'Requested engine is not permitted by this profile/project.');
     if (args.downloads && !config.allowDownloads) fail('POLICY_DENIED', 'Downloads are administratively disabled.');
+    if (args.headless === false && !config.allowHeaded) fail('POLICY_DENIED', 'Visible browser windows are administratively disabled.');
+    if (args.profile === 'agent' && !config.agentProfile) fail('POLICY_DENIED', 'The persistent agent profile is administratively disabled.');
+    if (args.profile === 'agent' && (args.engine ?? 'chromium') !== 'chromium') fail('UNSUPPORTED_CAPABILITY', 'The agent profile is verified for chromium only.');
     const emulation = args.emulation;
     if (emulation?.viewport) {
       checkBudget(emulation.viewport.width, config.limits.viewportWidth, 'Viewport width');

@@ -39,7 +39,7 @@ const emulation = {
     customEmulation,
   ],
 };
-const sessionArgs = object({ engine: enumeration(['chromium', 'firefox', 'webkit']), headless: boolean, emulation, downloads: boolean });
+const sessionArgs = object({ engine: enumeration(['chromium', 'firefox', 'webkit']), headless: boolean, emulation, downloads: boolean, profile: { ...enumeration(['agent']), description: 'agent: start from the persistent agent profile (cookies/localStorage kept across sessions, including challenges and logins the owner solved by hand in a headless:false window). Omit for an empty isolated context.' } });
 const sessionData = data({ sessionId: id, generation: integer(), state: string(64), settings: data() }, ['sessionId', 'state']);
 const captureData = data({ captureId: id, state: string(64), scope: enumeration(['page', 'context']) }, ['captureId', 'state']);
 const targetArgs = extra => object({ target: TARGET_SCHEMA, frameId: id, timeoutMs: timeout, ...extra }, ['target']);
@@ -67,7 +67,7 @@ add('help', 'List immediate children with next-call examples. Use top-level path
 add('describe', 'Return the exact schema, effects and limits for one operation.', empty, data({ operation: string(160), inputSchema: data(), outputSchema: data(), defaults: data(), effects: array(string(64)), availability: string(32), catalogRevision: string(80) }, ['operation', 'inputSchema', 'outputSchema', 'defaults', 'effects', 'availability', 'catalogRevision']), { effects: ['discovery'], requiresSession: false });
 add('capabilities', 'Report local declarations, runtime readiness and current policy without launching a browser.', empty, data(), { effects: ['discovery'], requiresSession: false });
 
-add('session.open', 'Create an isolated owned context, with a real device preset or complete custom mobile identity.', sessionArgs, sessionData, { defaults: { engine: 'chromium', headless: true, downloads: false }, effects: ['write-managed-artifact'], requiresSession: false });
+add('session.open', 'Create an isolated owned context, with a real device preset or complete custom mobile identity. With profile:"agent" and headless:false, a visible window opens on the owner\'s desktop where they can solve a captcha or log in (ask them with ask_user_question and wait); its cookies persist for later sessions.', sessionArgs, sessionData, { defaults: { engine: 'chromium', headless: true, downloads: false }, effects: ['write-managed-artifact'], requiresSession: false });
 add('session.list', 'List only this Agent’s owned sessions.', empty, data({ sessions: array(data(), 16) }, ['sessions']), { requiresSession: false, effects: ['discovery'] });
 add('session.status', 'Inspect an owned session generation and lifecycle state.', empty, sessionData, { effects: ['discovery'] });
 add('session.close', 'Close only owned resources; preserve finalized artifacts according to retention.', empty, sessionData, { effects: ['write-managed-artifact'] });
@@ -150,7 +150,7 @@ const BASE_REVISION = createHash('sha256').update(JSON.stringify({ api: API_VERS
 export function catalogRevision(config = DEFAULT_CONFIG) {
   return `bc_${createHash('sha256').update(JSON.stringify({ manifest: BASE_REVISION, policy: {
     enabled: config.enabled, allowedEngines: config.allowedEngines, allowCss: config.allowCss, allowDownloads: config.allowDownloads,
-    sensitiveOps: config.sensitiveOps, limits: config.limits, rawRetentionMs: config.rawRetentionMs, deliveryRetentionMs: config.deliveryRetentionMs,
+    allowHeaded: config.allowHeaded, agentProfile: config.agentProfile, sensitiveOps: config.sensitiveOps, limits: config.limits, rawRetentionMs: config.rawRetentionMs, deliveryRetentionMs: config.deliveryRetentionMs,
   } })).digest('hex').slice(0, 32)}`;
 }
 export const CATALOG_REVISION = catalogRevision(DEFAULT_CONFIG);

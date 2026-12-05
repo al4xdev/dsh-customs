@@ -197,6 +197,7 @@ export function buildConnectors(web, deps) {
   });
   const publicReddit = createPublicReddit({ discover: (query, options) => discover(query, { ...options, site: 'reddit.com' }), json, discoveryResults });
   const x = indexed('x.com', { read: false, limitations: ['x.com pages need JavaScript and a login: only the search-engine snippet is available.'] });
+  x.capability = { ...x.capability, needsBrowser: 'x.com needs JavaScript and a login' };
   const hackernews = createHackerNewsConnector({ json, readArticle: (url, options) => readPage({ url }, options?.signal), discover: (query, options) => discover(query, { ...options, site: 'news.ycombinator.com' }), cleanError });
   const grep = {
     capability: { mode: 'mcp', limitations: ['Public indexed code excerpts; not complete repository contents.'] },

@@ -26,7 +26,7 @@
     { "id": "alex-file-observation-coverage", "module": "apply-patch/observation.mjs", "profiles": ["dsh-tui"] },
     { "id": "alex-workspace-context", "module": "workspace-context/index.mjs", "profiles": ["dsh-tui"] },
     { "id": "alex-project-mcp", "module": "project-mcp/index.mjs", "profiles": ["dsh-tui"] },
-    { "id": "alex-browser", "module": "browser/index.mjs", "profiles": ["dsh-tui"] },
+    { "id": "alex-browser", "module": "browser/index.mjs", "profiles": ["dsh-tui"], "config": {"allowHeaded": true, "agentProfile": true} },
     { "id": "alex-music", "module": "music/index.mjs", "profiles": ["dsh-tui", "companion"], "overlay": false },
     { "id": "alex-claude-bare-dsh", "module": "claude-bare-dsh/index.mjs", "profiles": ["dsh-tui"], "overlay": false },
     { "id": "alex-clipboard", "module": "clipboard/index.mjs", "profiles": ["dsh-tui"] },

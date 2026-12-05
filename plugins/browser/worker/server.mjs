@@ -50,6 +50,12 @@ const entry = serveStdio(() => {
           if (publicRequest?.operation !== 'files.upload' || !Array.isArray(files) || files.length < 1 || files.length > 16 || files.some(file => !ownedPath(file.path))) fail('ARTIFACT_PATH_DENIED', 'Upload requires trusted staging inside the owned namespace.');
           return success(await runtime.upload(publicRequest, files, call));
         }
+        if (request.operation === '__open') {
+          const { publicRequest, storageState } = request.args;
+          if (publicRequest?.operation !== 'session.open' || publicRequest.args?.profile !== 'agent') fail('INVALID_ARGS', 'Private agent-profile open is only for session.open with profile "agent".');
+          return success(await runtime.openWithState(publicRequest, storageState ?? undefined, call));
+        }
+        if (request.operation === '__state') return success(await runtime.storageState(String(request.args.sessionId ?? '')));
         if (request.operation.startsWith('__')) fail('UNKNOWN_OPERATION', 'Internal browser operation is not allowlisted.');
         return success(await runtime.execute(request, call));
       } catch (error) { return failure(error); }

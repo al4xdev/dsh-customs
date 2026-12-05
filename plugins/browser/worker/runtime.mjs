@@ -23,6 +23,16 @@ function permittedUrl(input) {
 }
 
 /** One private worker owns all handles. Nothing in its public args chooses launch options or authority. */
+// The private channel caps frames at 512 KiB. Cookies are what keep challenges and logins;
+// large localStorage is dropped before it could overflow the frame and tear the worker down.
+const STATE_BYTES = 400 * 1024;
+function boundedState(state) {
+  if (!state) return null;
+  if (Buffer.byteLength(JSON.stringify(state)) <= STATE_BYTES) return state;
+  const cookies = { cookies: state.cookies ?? [], origins: [] };
+  return Buffer.byteLength(JSON.stringify(cookies)) <= STATE_BYTES ? cookies : null;
+}
+
 export class BrowserRuntime {
   constructor({ ownerId, artifactRoot, config = {}, catalogRevision, toolPaths = {}, externalArtifactBudget = {}, resourceBudget }) {
     if (typeof ownerId !== 'string' || !ownerId || !isAbsolute(artifactRoot)) fail('BACKEND_UNAVAILABLE', 'Private owned runtime configuration is invalid.');
@@ -54,13 +64,24 @@ export class BrowserRuntime {
     this.queue = task.catch(() => {});
     return task;
   }
-  enqueue(input, context = {}, stagedFiles) {
-    // SDK requests can be concurrent; one owned mutation pipeline prevents lifecycle/capture races.
-    const task = this.queue.then(() => this.run(input, context, stagedFiles));
+  /** Open/replace with the host-supplied agent-profile state. */
+  openWithState(input, storageState, context) { return this.enqueue(input, context, undefined, storageState); }
+  /** Agent-profile state of one live session, serialized with every other owned effect. */
+  storageState(sessionId) {
+    const task = this.queue.then(async () => {
+      const session = this.sessions.sessions.get(sessionId);
+      return { storageState: session ? boundedState(await this.sessions.storageState(session)) : null };
+    });
     this.queue = task.catch(() => {});
     return task;
   }
-  async run(input, { callId = `bc_${randomUUID()}`, signal } = {}, stagedFiles) {
+  enqueue(input, context = {}, stagedFiles, storageState) {
+    // SDK requests can be concurrent; one owned mutation pipeline prevents lifecycle/capture races.
+    const task = this.queue.then(() => this.run(input, context, stagedFiles, storageState));
+    this.queue = task.catch(() => {});
+    return task;
+  }
+  async run(input, { callId = `bc_${randomUUID()}`, signal } = {}, stagedFiles, storageState) {
     if (this.closing) fail('BACKEND_UNAVAILABLE', 'Owned browser worker is closing.');
     if (signal?.aborted) fail('CANCELLED', 'Browser request was cancelled before effects.');
     const { request, descriptor } = await validateCall(input, { config: this.config });
@@ -80,7 +101,7 @@ export class BrowserRuntime {
     signal?.addEventListener('abort', abort, { once: true });
     try {
       if (signal?.aborted) { abort(); await cleanup; fail('CANCELLED', 'Browser request was cancelled before effects.'); }
-      let result = await this.dispatch(request, args, { session, page, targetRecord, signal, stagedFiles });
+      let result = await this.dispatch(request, args, { session, page, targetRecord, signal, stagedFiles, storageState });
       if (result.session) { session = result.session; delete result.session; }
       if (result.page) { page = result.page; delete result.page; }
       if (signal?.aborted) { abort(); await cleanup; fail('CANCELLED', 'Browser action stopped; its owned context was closed. Inspect state before retrying.', { effectState: 'unknown', retryable: false }); }
@@ -98,13 +119,13 @@ export class BrowserRuntime {
       throw error;
     } finally { signal?.removeEventListener('abort', abort); await cleanup; }
   }
-  async dispatch(request, args, { session, page, targetRecord, signal, stagedFiles }) {
+  async dispatch(request, args, { session, page, targetRecord, signal, stagedFiles, storageState }) {
     const operation = request.operation;
     if (page?.currentDialog && operation !== 'page.dialog.respond' && !operation.startsWith('diagnostics.') && !['page.close', 'page.frames'].includes(operation)) fail('DIALOG_PENDING', 'An owned dialog requires page.dialog.respond before another page action.');
     switch (operation) {
       case 'session.open': {
         await this.artifacts.initialize();
-        const opened = await this.sessions.open(args);
+        const opened = await this.sessions.open(args, { storageState });
         return { session: opened.session, page: opened.page, data: this.sessions.status(opened.session) };
       }
       case 'session.list': return { data: { sessions: [...this.sessions.sessions.values()].map(item => this.sessions.status(item)) } };

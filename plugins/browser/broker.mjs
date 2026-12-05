@@ -1,7 +1,8 @@
 import { randomUUID, randomBytes, createHash } from 'node:crypto';
 import { encodeCursor, decodeCursor } from './cursors.mjs';
 import { fileURLToPath } from 'node:url';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
+import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import { loadRuntime } from './deps.mjs';
 import { HostFiles, scrubbedEnvironment } from './host-files.mjs';
 import { NativeManagedTransport, policyKey } from './transport.mjs';
@@ -11,6 +12,25 @@ import { catalogRevision } from './manifest.mjs';
 import { resolveConfig } from './config.mjs';
 import { validateCall, validateOutput } from './validation.mjs';
 import { HostCapacity } from './capacity.mjs';
+
+const STATE_BYTES = 400 * 1024;
+/** Saved agent-profile state, or undefined when absent or not a Playwright storage state. */
+export async function loadAgentState(path) {
+  let text;
+  try { text = await readFile(path, 'utf8'); } catch (error) { if (error.code === 'ENOENT') return undefined; throw error; }
+  if (Buffer.byteLength(text) > STATE_BYTES) return undefined;
+  try {
+    const state = JSON.parse(text);
+    return Array.isArray(state?.cookies) && Array.isArray(state?.origins) ? state : undefined;
+  } catch { return undefined; }
+}
+/** Owner-only atomic write: the file holds login cookies. */
+export async function saveAgentState(path, state) {
+  await mkdir(dirname(path), { recursive: true, mode: 0o700 });
+  const temporary = `${path}.${process.pid}.${randomUUID()}.tmp`;
+  await writeFile(temporary, JSON.stringify(state), { mode: 0o600 });
+  await rename(temporary, path);
+}
 
 const workerHostPath = fileURLToPath(new URL('./worker/server.mjs', import.meta.url));
 export class BrowserBroker {
@@ -165,7 +185,9 @@ export class BrowserBroker {
     const externalArtifactBudget = { bytes: retained.reduce((sum, item) => sum + item.bytes, record.stagingBytes ?? 0), count: retained.length };
     this.assertOwner(record, signal);
     const boot = { ownerId: record.ownerId, artifactRoot: record.artifactRoot, config: record.config, catalogRevision: record.catalogRevision, toolPaths, externalArtifactBudget };
-    const env = scrubbedEnvironment({ HOME: join(record.artifactRoot, 'home'), TMPDIR: join(record.artifactRoot, 'tmp'), PLAYWRIGHT_BROWSERS_PATH: record.config.browserCache, DSH_BROWSER_BOOT: JSON.stringify(boot) });
+    // Display variables reach the worker only when the profile allows visible windows.
+    const display = record.config.allowHeaded ? Object.fromEntries(['DISPLAY', 'WAYLAND_DISPLAY', 'XDG_RUNTIME_DIR', 'XAUTHORITY'].filter(key => typeof process.env[key] === 'string').map(key => [key, process.env[key]])) : {};
+    const env = scrubbedEnvironment({ ...display, HOME: join(record.artifactRoot, 'home'), TMPDIR: join(record.artifactRoot, 'tmp'), PLAYWRIGHT_BROWSERS_PATH: record.config.browserCache, DSH_BROWSER_BOOT: JSON.stringify(boot) });
     const transport = new NativeManagedTransport({ ctx: this.ctx, session: record.agent.session, workerPath, cwd: record.artifactRoot, env, expectedPolicy: record.policy, signal: AbortSignal.any([controller.signal, record.lifetime.signal]), cleanupMs: Math.min(15000, record.config.limits.finalizeMs) });
     const client = new Client({ name: 'dsh-browser-gateway', version: '1.0.0' });
     const slot = { client, transport, controller, fingerprint, connected: false, closing: false, capacityToken: record.startCapacityToken };
@@ -212,7 +234,7 @@ export class BrowserBroker {
 
   async rpc(record, request, exec, slot = record.slot) {
     if (!slot) fail('WORKER_DISCONNECTED', 'Owned browser worker is not connected.');
-    const deadlineMs = Math.min(exec.deadlineMs ?? Infinity, Date.now() + Math.min(record.config.limits.rootMs, request.operation.startsWith('__') ? 10000 : Math.max(record.config.limits.navigationMs, record.config.limits.actionMs)));
+    const deadlineMs = Math.min(exec.deadlineMs ?? Infinity, Date.now() + Math.min(record.config.limits.rootMs, request.operation.startsWith('__') && request.operation !== '__open' ? 10000 : Math.max(record.config.limits.navigationMs, record.config.limits.actionMs)));
     const budget = Math.floor(deadlineMs - Date.now());
     if (budget <= 0) fail('DEADLINE_EXCEEDED', 'Browser root work budget expired; phase budgets are never renewed.');
     let result;
@@ -358,6 +380,12 @@ export class BrowserBroker {
       exec.signal?.addEventListener('abort', cancel, { once: true });
       try {
         let remoteRequest = request;
+        const agentSessions = record.agentSessions ??= new Set();
+        if (request.operation === 'session.open' && request.args.profile === 'agent') {
+          remoteRequest = { operation: '__open', args: { publicRequest: request, storageState: await loadAgentState(record.config.agentProfileState) ?? null } };
+        }
+        // Closing discards the context, so its cookies are saved first.
+        if (request.operation === 'session.close' && agentSessions.has(request.sessionId)) await this.saveAgentState(record, request.sessionId, exec, slot);
         if (request.operation === 'files.upload') {
           const files = stagedFiles = await this.files.stage(record, request.args.paths, exec);
           // Only staging paths cross the private execution seam. Original host paths are not browser inputs.
@@ -372,6 +400,12 @@ export class BrowserBroker {
           throw new BrowserError(typeof error.code === 'string' ? error.code : 'BACKEND_ERROR', 'Artifact delivery confirmation failed after the browser operation: effects may already have completed. Inspect owned artifacts before repeating.', { effectState: 'unknown', retryable: false });
         }
         if (value.data.sessionId && ['session.open', 'session.replace', 'session.close', 'session.status'].includes(request.operation)) this.rememberSession(record, value.data);
+        if (request.operation === 'session.open' && request.args.profile === 'agent') agentSessions.add(value.data.sessionId);
+        const touched = request.sessionId ?? value.data.sessionId;
+        if (request.operation === 'session.close') agentSessions.delete(touched);
+        // Saved after every call: a challenge the owner solves between calls is kept even if
+        // the session later idles out or the worker dies.
+        else if (agentSessions.has(touched)) await this.saveAgentState(record, touched, exec, slot);
         if (value.data.captureId && request.operation.startsWith('media.')) this.rememberCapture(record, { sessionId: request.sessionId, kind: request.operation.split('.')[1], data: { ...value.data } });
         if (slot.cancelled) { await this.discard(record); fail('CANCELLED', 'Owned browser action cancelled and worker range joined; previous session handles are invalid.'); }
         return { value, record };
@@ -391,6 +425,13 @@ export class BrowserBroker {
     const result = record.queue.then(work);
     record.queue = result.then(() => {}, () => {});
     return result;
+  }
+
+  async saveAgentState(record, sessionId, exec, slot) {
+    try {
+      const { storageState } = await this.rpc(record, { operation: '__state', args: { sessionId } }, { callId: `state_${randomUUID()}`, signal: exec.signal }, slot);
+      if (storageState) await saveAgentState(record.config.agentProfileState, storageState);
+    } catch { record.agentStateSaveFailed = true; /* The browser action itself already completed. */ }
   }
 
   trackCleanup(task) {

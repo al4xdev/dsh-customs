@@ -21,6 +21,13 @@ export const DEFAULT_CONFIG = freeze({
   allowedEngines: ['chromium'],
   allowCss: false,
   allowDownloads: false,
+  // A visible window needs the host display variables, which the worker otherwise never sees.
+  allowHeaded: false,
+  // The agent profile keeps cookies and localStorage (challenge clearances, logins the owner
+  // made by hand) across sessions. The DSH host process owns the state file, so a confined
+  // worker never needs write access outside its artifact root.
+  agentProfile: false,
+  agentProfileState: join(homedir(), '.local', 'share', 'dsh-browser', 'agent-profile', 'storage-state.json'),
   sensitiveOps: 'ask',
   rawRetentionMs: 86400000,
   deliveryRetentionMs: 604800000,
@@ -53,8 +60,9 @@ function validateSection(section, label, project = false) {
   object(section, label);
   for (const [key, value] of Object.entries(section)) {
     if (!PROFILE_FIELDS.has(key)) fail('BROWSER_CONFIG_INVALID', `Unknown ${label} field: ${key}.`);
+    if (project && key === 'agentProfileState') fail('BROWSER_CONFIG_INVALID', 'agentProfileState is an administrative setting, not a project override.');
     if (project && key === 'browserCache') fail('BROWSER_CONFIG_INVALID', 'browserCache is an administrative setting, not a project override.');
-    if (['enabled', 'allowCss', 'allowDownloads'].includes(key) && typeof value !== 'boolean') {
+    if (['enabled', 'allowCss', 'allowDownloads', 'allowHeaded', 'agentProfile'].includes(key) && typeof value !== 'boolean') {
       fail('BROWSER_CONFIG_INVALID', `${label}.${key} must be boolean.`);
     }
     if (key === 'allowedEngines') {
@@ -65,6 +73,9 @@ function validateSection(section, label, project = false) {
     if (key === 'sensitiveOps' && !['ask', 'disabled'].includes(value)) fail('BROWSER_CONFIG_INVALID', `${label}.sensitiveOps must be ask or disabled.`);
     if (['rawRetentionMs', 'deliveryRetentionMs'].includes(key) && (!Number.isSafeInteger(value) || value < 1000 || value > 31536000000)) {
       fail('BROWSER_CONFIG_INVALID', `${label}.${key} must be a finite duration between one second and one year.`);
+    }
+    if (key === 'agentProfileState' && (typeof value !== 'string' || !isAbsolute(value) || value.includes('\0') || value.length > 4096 || !value.endsWith('.json'))) {
+      fail('BROWSER_CONFIG_INVALID', 'agentProfileState must be an administrative absolute .json path.');
     }
     if (key === 'browserCache' && (typeof value !== 'string' || !isAbsolute(value) || value.includes('\0') || value.length > 4096)) {
       fail('BROWSER_CONFIG_INVALID', 'browserCache must be an administrative absolute path.');
@@ -90,7 +101,7 @@ export function normalizeConfig(profile = {}, project = {}) {
     allowedEngines: [...(profile.allowedEngines ?? DEFAULT_CONFIG.allowedEngines)],
     limits: { ...DEFAULT_CONFIG.limits, ...profile.limits },
   };
-  for (const name of ['enabled', 'allowCss', 'allowDownloads']) {
+  for (const name of ['enabled', 'allowCss', 'allowDownloads', 'allowHeaded', 'agentProfile']) {
     if (project[name] === true && admin[name] === false) fail('BROWSER_CONFIG_INVALID', `Project cannot enable administratively disabled ${name}.`);
   }
   if (project.allowedEngines?.some(engine => !admin.allowedEngines.includes(engine))) fail('BROWSER_CONFIG_INVALID', 'Project cannot add an engine not permitted by its profile.');
