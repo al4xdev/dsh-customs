@@ -14,7 +14,7 @@ The build above is from `98f3882`; **Docker was not rebuilt after these changes*
 
 - TUI: fork `al4xdev/dsh-TUI`, commit `ebea5d738481bbc7c35006410ad9ce1a998dc883`, fixed submodule and source build with pnpm 11.21.0.
 - Pi: recovered snapshot versioned in `sources/pi-ai`, without faked Git HEAD; lock dependencies, complete telemetry/AI build with observer38 patch, versioned public catalog, and Codex fix.
-- Antigravity: fork `al4xdev/dsh-antigravity`, commit `8e636308cc987b17378462d19a6fa5f6cb827817` (Gemini 4 Argon/Neon/Hydrogen and Claude 5.5 catalog, current CLI user-agent, Claude payload sanitizing, `read_video`, two OAuth accounts with `/agy1` `/agy2` and quota failover); host JS compiled via esbuild 0.28.2. **Auxiliary types/client/typert remain prebuilt and committed**: this is not claimed as a build of all exports.
+- Antigravity: fork `al4xdev/dsh-antigravity`, commit `b25085a57723ed5fb7ce2ae334f48117ece8f005` (Gemini 4 Argon/Neon/Hydrogen and Claude 5.5 catalog, agy 1.5.25 user-agent and request identity labels, Claude payload sanitizing, `read_video`, two OAuth accounts with `/agy1` `/agy2` and quota failover); host JS compiled via esbuild 0.28.2. **Auxiliary types/client/typert remain prebuilt and committed**: this is not claimed as a build of all exports.
 - Self-heal: bundle recompiled from current sources, including persistence; SDK50 bridge applied to only two official catalogs with checked base hashes.
 - DSH 0.2.0-rc.2 installed at `/home/alex/.local/share/dsh-cli`; shared Cordis/scope/Pi must have a single physical identity. New public profile at `/home/alex/.dsh/profiles/dsh-tui`; no private session or configuration is copied.
 
