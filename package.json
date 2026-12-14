@@ -5,6 +5,8 @@
   "type": "module",
   "scripts": {
     "check": "node tools/activate.mjs",
+    "repos": "node tools/repos.mjs",
+    "test:repos": "node --test tools/repos.test.mjs",
     "activate": "node tools/activate.mjs --write",
     "browser:doctor": "node tools/browser-runtime.mjs --doctor",
     "browser:install": "node tools/browser-runtime.mjs --install",

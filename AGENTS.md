@@ -1,5 +1,28 @@
 # AGENTS.md — dsh-customs
 
+## This directory holds three git repositories
+
+`git status` here shows only the first. The other two are independent clones that
+`.gitignore` hides (not submodules):
+
+| path | remote | branch |
+|---|---|---|
+| `.` | `al4xdev/dsh-customs` | `master` |
+| `frontend/dsh-tui` | `al4xdev/dsh-TUI` (submodule `vendor/dsh-std`) | `custom` |
+| `plugins/dsh-antigravity` | `al4xdev/dsh-antigravity` | `main` |
+
+- "Pull everything", "update the repos", "are the repos up to date" mean these three,
+  never the sibling repositories under `~/git/my`. Run `npm run repos` to fetch and see
+  each one, and `npm run repos -- --pull` to fast-forward the clean ones that are only
+  behind. It never resets, rebases or stashes: a dirty or diverged repo is reported and
+  left alone, and which side wins is the owner's call.
+- The runtime is not built from these checkouts but from the commits pinned in
+  `tools/clean-install/forks-manifest.json` (`npm run repos` shows each fork against its
+  pin). Pulling a fork changes its checkout and the profile rows that point into it, not
+  the installed runtime; moving a pin means editing the manifest and `forks.test.mjs`,
+  reinstalling, and running the prompt audit below.
+- Git repositories under `.dumps/` are test fixtures, not part of this list.
+
 ## Prompt audit: run it after every harness change
 
 After updating DSH, the TUI fork, any other fork, plugins or presets, after a profile

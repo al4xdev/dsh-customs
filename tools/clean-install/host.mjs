@@ -21,16 +21,11 @@ import { buildForks, loadForkManifest } from './forks.mjs';
 import { preparePi } from './pi.mjs';
 import { installProtocol } from './protocol.mjs';
 import { installAgentInstructions } from './agent-instructions.mjs';
+import { checkouts } from './checkouts.mjs';
 
 const repoDefault = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 const sha = bytes => createHash('sha256').update(bytes).digest('hex');
 const statOrNull = path => lstat(path).catch(error => { if (error.code === 'ENOENT') return null; throw error; });
-// Dev checkouts referenced by profile rows (antigravity-tui-login, liangshen), at
-// the same paths and branches as the lab; the runtime itself uses the packed pins.
-const checkouts = [
-  { id: 'tui', path: 'frontend/dsh-tui', branch: 'custom' },
-  { id: 'antigravity', path: 'plugins/dsh-antigravity', branch: 'main' },
-];
 
 export async function installHost({ home = process.env.HOME, repo = repoDefault } = {}) {
   const paths = installationPaths(home, repo);
