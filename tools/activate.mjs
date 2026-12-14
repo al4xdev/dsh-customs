@@ -17,8 +17,10 @@
 // Paths are resolved against wherever this repo actually lives, so a fresh
 // machine only needs `git clone` + `node tools/activate.mjs --write`. Profile
 // rows are written relative to the profile directory, so the same dotfiles copy
-// stays valid under another HOME with the same layout; the repo overlay keeps
-// absolute names because `--patch` rows are anchored at the profile, not at it.
+// stays valid under another HOME with the same layout. The repo overlay uses the
+// same spelling: `--patch` rows resolve against the profile that receives them,
+// and every profile sits at $DSH_HOME/profiles/<name>, so one relative name fits
+// all of them and the tracked file no longer changes from machine to machine.
 //
 // Usage:
 //   node tools/activate.mjs                  # check for drift (default, read-only)
@@ -116,9 +118,11 @@ function scalar(value) {
 
 // Generic overlays retain historical inclusion unless explicitly opted out.
 // Isolated replacements must opt out to avoid conflicting with native plugins.
+// profile === null is the overlay: anchored at a nominal profile directory, since
+// the name only depends on the depth of $DSH_HOME/profiles/<name>, not on <name>.
 function moduleName(repoRoot, profile, module) {
   const path = resolve(repoRoot, 'plugins', module);
-  return profile === null ? path : profileRelative(join(PROFILES_DIR, profile), path);
+  return profileRelative(join(PROFILES_DIR, profile ?? 'overlay'), path);
 }
 
 function desiredEntries(manifest, profile, repoRoot) {

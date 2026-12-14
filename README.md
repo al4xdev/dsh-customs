@@ -336,8 +336,9 @@ node tools/activate.mjs --write --profile dsh-tui
 ```
 
 Generation resolves paths from current checkout and writes them **relative to
-the profile directory** (the repository overlay remains absolute, because `--patch`
-lines anchor in the profile), preserving unmanaged block bytes, including
+the profile directory**. The repository overlay uses the same spelling, because `--patch`
+lines anchor in the profile that receives them, so it is identical on every machine with
+the standard layout. Generation preserves unmanaged block bytes, including
 per-machine comments/configs. It does not clone forks, build, install bundles, or
 automatically create missing profiles. The `yaml` dependency is local and pinned in
 this repository's lock; it does not depend on a legacy npx.
