@@ -31,7 +31,6 @@
     { "id": "alex-claude-bare-dsh", "module": "claude-bare-dsh/index.mjs", "profiles": ["dsh-tui"], "overlay": false },
     { "id": "alex-clipboard", "module": "clipboard/index.mjs", "profiles": ["dsh-tui"] },
     { "id": "alex-trash", "module": "trash/index.mjs", "profiles": ["dsh-tui"] },
-    { "id": "alex-wait", "module": "wait/index.mjs", "profiles": ["dsh-tui", "companion"], "overlay": false },
     { "id": "alex-peak-gate", "module": "peak-gate/index.mjs", "profiles": ["dsh-tui"], "overlay": false },
     { "id": "alex-grammar-fix", "module": "grammar-fix/index.mjs", "profiles": ["dsh-tui"], "config": {"model": "deepseek-official/deepseek-flash", "language": "en", "naturalTips": false, "effort": "off"} },
     { "id": "alex-managed-plans", "module": "managed-plans/index.mjs", "profiles": ["dsh-tui"], "config": {"wakeAgent": true, "autonomousByDefault": false} },

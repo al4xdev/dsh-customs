@@ -5,7 +5,7 @@
 // tonight's real boundaries in his own clock, not a doc table in UTC.
 
 import { pathToFileURL } from 'node:url';
-import { normalizeSchedule, gateAt, gateIntervalsAround, formatClock, formatSpan } from '../wait/schedule.mjs';
+import { normalizeSchedule, gateAt, gateIntervalsAround, formatClock, formatSpan } from './schedule.mjs';
 import { normalizeConfig } from './gate.mjs';
 
 const stamp = (epochMs, timeZone) => {

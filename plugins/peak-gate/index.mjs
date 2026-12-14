@@ -1,5 +1,5 @@
 import { resolveHost } from '../common.mjs';
-import { formatClock, formatSpan } from '../wait/schedule.mjs';
+import { formatClock, formatSpan } from './schedule.mjs';
 import { normalizeConfig, planWait, refusalMessage, waitForOffPeak } from './gate.mjs';
 
 // LlmError keeps the refusal inside the harness failure vocabulary, so the

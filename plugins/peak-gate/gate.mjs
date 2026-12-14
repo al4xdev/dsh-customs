@@ -11,7 +11,7 @@ import {
   formatClock,
   gateAt,
   normalizeSchedule,
-} from '../wait/schedule.mjs';
+} from './schedule.mjs';
 
 export const HOUR_MS = 3_600_000;
 

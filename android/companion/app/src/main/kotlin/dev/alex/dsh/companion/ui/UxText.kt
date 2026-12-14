@@ -32,7 +32,6 @@ private fun toolVerb(name: String?): String = when (name?.lowercase()) {
     "grep" -> "Buscando no código"
     "research", "web_fetch", "browser" -> "Pesquisando"
     "subagent", "workflow" -> "Delegando tarefa"
-    "wait" -> "Aguardando"
     else -> "Usando ferramenta"
 }
 

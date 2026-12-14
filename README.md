@@ -133,7 +133,7 @@ dotfiles, avoiding committing machine-specific data to Git or breaking another h
 | **[`plugins/browser/README.md`](plugins/browser/README.md)** | Hierarchical browser automation, Playwright integration, screenshots | Tool consumers |
 | **[`plugins/research/README.md`](plugins/research/README.md)** | Orchestrated search tool, evidence dumps, and multi-source connectors | Tool consumers |
 | **[`plugins/research/REDDIT.md`](plugins/research/REDDIT.md)** | Reddit OAuth read-only connector specifications | Integrators |
-| **[`plugins/peak-gate/README.md`](plugins/peak-gate/README.md)** | DeepSeek peak/off-peak hold, schedule shared with the `wait` tool, `npm run peak:plan` | Cost-conscious operators |
+| **[`plugins/peak-gate/README.md`](plugins/peak-gate/README.md)** | DeepSeek peak/off-peak hold, `npm run peak:plan` | Cost-conscious operators |
 | **[`plugins/session/README.md`](plugins/session/README.md)** | Session reader API, pagination, and multi-version JSONL discovery | Host / Companion engine |
 | **[`android/companion/README.md`](android/companion/README.md)** | Native Android Companion application (Architecture, UI, Security) | Mobile developers |
 | **[`android/companion/NOTIFICATIONS.md`](android/companion/NOTIFICATIONS.md)**| Android FCM push delivery and background notifications | Mobile / Cloud infra |
@@ -428,7 +428,6 @@ A template file [`.env.example`](.env.example) is available with all configurabl
 npm run test:prompt-audit
 npm run test:launcher
 npm run test:peak-gate
-npm run test:wait
 npm run peak:plan
 npm run test:workshop
 npm run test:lts:contracts

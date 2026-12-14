@@ -20,7 +20,7 @@ plugin makes the clock — not the model's judgement — decide.
 ## How
 
 `apply` registers one `llm/stream` waterfall. For a request whose `provider` is
-in `providers`, it computes the gate from `plugins/wait/schedule.mjs` and:
+in `providers`, it computes the gate from `schedule.mjs` and:
 
 - **outside a gated interval** → dispatches untouched, synchronously;
 - **inside one, `mode: wait`** → returns a generator whose first `await` holds
@@ -73,9 +73,6 @@ In `America/Sao_Paulo` (UTC-3) the shipped windows land on **22:00-01:00**
   opens and finishes inside it, which price applies is the provider's call; the
   pre-margin exists to keep long runs from straddling that edge.
 - **A long hold is silent.** Nothing renders a countdown for a middleware hold.
-  For a visible, reasoned pause, the `wait` tool now accepts
-  `untilOffPeak: true` (same schedule module), which shows up as a normal tool
-  card.
 - **Companion profile does not load it.** Scheduled holds there would park the
   companion service.
 
@@ -101,8 +98,7 @@ the widest gated interval and lets an unattended run sleep through it.
 ## Tests
 
 ```sh
-npm run test:peak-gate   # gate logic + llm/stream wiring (needs the DSH install)
-npm run test:wait        # schedule module + the wait tool, host-free
+npm run test:peak-gate   # schedule module, gate logic + llm/stream wiring (needs the DSH install)
 npm run peak:plan        # what is gated now and the next intervals, in local time
 ```
 

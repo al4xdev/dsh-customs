@@ -1,5 +1,5 @@
-// Peak/off-peak schedule for DeepSeek's official API, shared by the `wait`
-// tool (cooperative pauses) and the `peak-gate` middleware (enforcement).
+// Peak/off-peak schedule for DeepSeek's official API, used by the `peak-gate`
+// middleware (enforcement) and `npm run peak:plan`.
 //
 // Source: https://api-docs.deepseek.com/quick_start/pricing
 //   "Off-peak rates are half of the peak rates. Peak hours are 01:00 - 04:00

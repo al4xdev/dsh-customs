@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { DEFAULT_GATE_CONFIG, cancellableSleep, normalizeConfig, planWait, refusalMessage, waitForOffPeak } from './gate.mjs';
 import { renderPlan, upcomingIntervals } from './plan.mjs';
-import { normalizeSchedule } from '../wait/schedule.mjs';
+import { normalizeSchedule } from './schedule.mjs';
 
 const UTC = (...parts) => Date.UTC(...parts);
 const SP = 'America/Sao_Paulo';
