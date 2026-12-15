@@ -108,3 +108,9 @@ Started 2026-12-14. Owner decisions, all made on 2026-12-14:
 - [ ] Lab: move the content of `~/.dsh/Companion/AGENTS.md` into `~/git/my/dsh-companion-workspace/AGENTS.md`. In 0.3, a cwd inside a child project with its own `.git` does not read the workspace file.
 - [ ] Lab: `npm run prompt:audit -- --profile companion`, review it, then `--update` with the owner's OK. The Companion profile on disk still exposes the `chat` preset and `apply_patch`, which the generator turns off; regenerate it on the lab.
 - [ ] Docker recipe not re-verified on 0.3: the image pins node:24 and 0.3 needs >=24.22.3.
+
+## Post-migration fixes (2026-12-15)
+
+- `dsh` did not start: the launcher imported `entryListSchema`, which cordis-plugin-include 1.2 removed. It now uses `parseEntryYaml`/`stringifyEntryYaml` (the overlay keeps `!!js`). Its tests used to look for the runtime under `/home/alex` and skipped; they now run (6/6).
+- `dsh` was running on the system Node 18: the systemd environment had inherited `nvm_default_version=v25.7.0`. Fixed there, and the runtime now carries `bin/node` (a link to the Node that built it; node-pty is compiled for it). `~/.config/fish/functions/dsh.fish` puts `bin/` first on PATH. **Lab:** after reinstalling, update the same `dsh.fish` there (it is in the dotfiles).
+- Browser tests pointed at a cache that no longer exists (`task05-stable`): 112 pass now. The 2 `workspace-write` cases fail on this host because `kernel.apparmor_restrict_unprivileged_userns=1` blocks the bwrap network namespace (environment, not 0.3; the profile uses danger-full-access).
