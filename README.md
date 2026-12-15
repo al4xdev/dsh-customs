@@ -161,13 +161,21 @@ dotfiles, so machine-specific data never reaches Git or another host.
 
 ## Profiles
 
-One profile exists, owned by dotfiles; propose profile changes to the owner instead
-of editing it.
+Two profiles exist, owned by dotfiles; propose profile changes to the owner instead
+of editing them.
 
 - **`dsh-tui`**: the terminal profile. Its `standard` preset is bash-first (see the
   comments in `~/.dsh/profiles/dsh-tui/cordis.patch.yml`), the subagent row uses
   `modelSelection` and `modelDiscovery`, and `fs-observation-policy` is re-enabled
   because DSH 0.3 ships it disabled.
+- **`companion`**: the personal assistant and session manager, on the DSH web
+  composition. The `dsh-companion` user service serves it on `127.0.0.1:3081`, and
+  `tailscale serve --https=8443` exposes it to the tailnet only; the tokenized login URL
+  is in `journalctl --user -u dsh-companion`. One `standard` preset with a persona,
+  `workspace-write` with approval `ask` (rooted at `~/git/my/dsh-companion-workspace`),
+  and `plugins/session-manager` (`session_list`, `session_start`, `session_wait`) next to
+  the native `session_send_message`. Plugins reach it only by listing it in
+  `activation.json` (`isolatedProfiles`).
 
 ## Clean Installation in Docker
 

@@ -10,6 +10,7 @@ This directory contains modular extensions for the DeepSeek Harness (DSH) runtim
 | **`workspace-context`**| Standalone | Git | No | Injects verified workspace paths and git root to prompt. |
 | **`clipboard`** | Standalone | `wl-copy` / `xclip` / pbcopy | No | Verification and access for desktop system clipboard. |
 | **`trash`** | Standalone | None | No | Safe recoverable file removal to `/tmp/alex-dsh-trash-*`. |
+| **`session-manager`** | Companion only | Host `sessionController` | No | Lists sessions of every directory, starts a session in a directory, waits for a session's answer. |
 | **`bash-tools`** | Standalone | None | No | Stock `bash` with the frontier shell practice appended to its description (dsh-tui `standard` preset). |
 | **`fs-tools`** | Standalone | None | No | Stock `read`/`write`/`edit` with one `read` for text and images (dsh-tui `standard` preset). |
 | **`tool-result-clearing`** | Compaction | None | No | Clears old tool output when the cache is cold or under pressure, before any summary (dsh-tui `standard` preset). |

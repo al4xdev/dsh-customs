@@ -14,6 +14,7 @@
     "test:browser:live": "node tools/browser-tests.mjs --live",
     "test:lts:contracts": "node --test plugins/apply-patch/apply-patch.test.mjs plugins/fs-tools/fs-tools.test.mjs plugins/bash-tools/bash-tools.test.mjs plugins/tool-result-clearing/tool-result-clearing.test.mjs plugins/grammar-fix/grammar-fix.test.mjs plugins/grammar-fix/language-alias.test.mjs plugins/trash/trash.test.mjs plugins/clipboard/clipboard.test.mjs plugins/workspace-context/workspace-context.test.mjs && node tools/task10-profile/grammar-config-check.mjs",
     "test:trash": "node --test plugins/trash/trash.test.mjs",
+    "test:session-manager": "node --test plugins/session-manager/session-manager.test.mjs",
     "test:peak-gate": "node --test plugins/peak-gate/schedule.test.mjs plugins/peak-gate/gate.test.mjs plugins/peak-gate/index.test.mjs",
     "peak:plan": "node plugins/peak-gate/plan.mjs",
     "test:clipboard": "node --test plugins/clipboard/clipboard.test.mjs",
@@ -38,7 +39,7 @@
     "test:portable": "node --test tools/profile-portable.test.mjs tools/activate.test.mjs tools/resilience/profile.test.mjs",
     "test:resilience": "node --test --test-timeout=120000 plugins/llm-resilience/*.test.mjs plugins/agent-self-heal/tests/*.test.mjs plugins/codex-transient-close/*.test.mjs tools/resilience/*.test.mjs",
     "resilience:doctor": "node tools/resilience/doctor.mjs",
-    "prompt:audit": "node tools/prompt-audit/audit.mjs --profile dsh-tui",
+    "prompt:audit": "node tools/prompt-audit/audit.mjs --profile dsh-tui --profile companion",
     "proxy:anthropic": "node tools/anthropic-proxy/proxy.mjs",
     "test:prompt-audit": "node --test --test-timeout=300000 tools/prompt-audit/audit.test.mjs"
   },
