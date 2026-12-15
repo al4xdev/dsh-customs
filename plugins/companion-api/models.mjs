@@ -160,7 +160,10 @@ export function createModelSettings(ctx, options = {}) {
     signal?.throwIfAborted();
     let raw;
     // Public lazy lookup keeps optional model capabilities from gating ordinary chat catalog.
-    try { raw = await ctx.get('sessionController').modelCatalog(); }
+    // DSH 0.3 moved the deployment catalog from the Session controller to the `models` Remote owner,
+    // mounted by the settings-controller row while llm and agentDefaultModel exist (upgrade guide
+    // v0.2.3-alpha.3/models-remote; dsh-api-settings-controller src/models.ts ModelController.catalog).
+    try { raw = await ctx.get('modelController').catalog(); }
     catch { signal?.throwIfAborted(); throw fail('model-catalog-unavailable'); }
     signal?.throwIfAborted();
     return projectCatalog(raw);

@@ -7,14 +7,20 @@ import { resolve, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { randomUUID } from 'node:crypto';
 import { DSH_CLI_ANCHOR } from '../session/host-paths.mjs';
+import { login } from './test-fixture.mjs';
 
 const anchor = DSH_CLI_ANCHOR, require = createRequire(anchor);
 const sdk = name => import(require.resolve(`@deepseek-ai/${name}`));
 // Android now contains an owned native-source candidate, not a canonical dependency link.
 // The unchanged push dependency still anchors other canonical fixture modules independently of cwd.
 const repository = resolve(realpathSync(fileURLToPath(new URL('../companion-push', import.meta.url))), '../..');
-const [{ boot }, { LlmAdapter }, { TypertRemoteService }, { livePresetMounts }] = await Promise.all([
-  sdk('dsh-app-boot'), sdk('dsh-llm'), sdk('dsh-typert-protocol'), sdk('dsh-agent-preset-registry')]);
+// DSH 0.3: dsh-agent-preset-registry no longer exports livePresetMounts; the registry's own
+// compositionInventory/inspectCompositions report the mounted rows (src/composition-inventory.ts).
+const [{ boot }, { LlmAdapter }, { TypertRemoteService }] = await Promise.all([sdk('dsh-app-boot'), sdk('dsh-llm'), sdk('dsh-typert-protocol')]);
+// Cordis FiberState is a `const enum` (cordis/src/fiber.ts), absent at runtime: ACTIVE is 2.
+const ACTIVE = 2;
+// `ctx[Context.root]` replaced `ctx.root` (guide v0.2.2-rc.2/cordis-root-and-intercept-metadata).
+const ROOT = Symbol.for('cordis.root');
 const observations = new WeakMap();
 const stateFor = root => { if (!observations.has(root)) observations.set(root, { modelCalls: 0, supportCalls: 0 }); return observations.get(root); };
 export const name = 'companion-native-host-owned-full-preset-regression';
@@ -26,10 +32,11 @@ class Ordinary extends TypertRemoteService {
       { id: 'ownFullPreset/read', service: 'ownFullPresetRpc', namespace: 'ownFullPreset', method: 'read', invocation: { kind: 'direct' }, parameters: [],
         result: { mode: 'strict', typeSymbol: 'OwnFullPresetResult', create: () => ({ parse: value => value }) } }] });
   }
-  read() { return { operator: this.ctx.invocation?.peer === this.ctx.get('connection').operator }; }
+  // 0.3 has no Connection operator: an authenticated call carries a live owner Peer.
+  read() { const peer = this.ctx.invocation?.peer; return { operator: peer?.principal?.kind === 'owner' && peer.signal?.aborted === false }; }
 }
 export async function apply(ctx, config) {
-  const state = stateFor(ctx.root);
+  const state = stateFor(ctx[ROOT]);
   if (config.role === 'late') {
     // A finite initial dependency, not a runtime poll/retry. Module preloading in
     // the fixture makes this boundary independent of disk import latency.
@@ -42,7 +49,9 @@ export async function apply(ctx, config) {
     return;
   }
   const records = new Map(), deny = () => { state.supportCalls++; throw new Error('OWN fixture forbids support capability dispatch'); };
-  ctx.provide('credentials', { async modifyRecord(key, modify) { const next = await modify(records.get(key)); if (next !== undefined) records.set(key, next); return records.get(key); } });
+  // Authored memory records for Token's signing secret and login journal (dsh-host-authentication-token).
+  ctx.provide('credentials', { async modifyRecord(key, modify) { const next = await modify(records.get(key)); if (next !== undefined) records.set(key, next); return records.get(key); },
+    async readRecord(key) { return records.get(key); } });
   // Real preset modules register against explicit DENY-only unused capabilities.
   // They do not replace any native scope, preset lease, Agent, Goal, Peer or codec.
   ctx.provide('sessionQuery', { list: deny, read: deny }); ctx.provide('approval', { request: deny });
@@ -74,11 +83,18 @@ async function fixture(withReady, signal) {
     row('command-goal', 'dsh-command-goal'), row('tool-goal', 'dsh-tool-goal', { blockedAfterConsecutiveRounds: 3 }),
     row('companion-notifications', 'plugins/companion-notifications/index.mjs', { profile: 'companion' }),
     { ...row('tool-todo', 'dsh-tool-todo', { allowParallelInProgress: true }), inject: ['ownFullPresetInitialDependency'] }];
+  // DSH 0.3 layout (dsh-base/cordis.patch.yml order): store, JSONL module plugin and session data replace
+  // dsh-session; tools dispatch through a root registry; agent-loop rejects `agents`; the Gateway requires
+  // remote-access; Token login is its own plugin and mints cookies over a WebServer (loopback, OS port).
   const rows = [row('own-full-support', module, { role: 'support' }), ...[
-    ['typert', 'dsh-typert-registry'], ['connection', 'dsh-client-connection'], ['gateway', 'dsh-api-gateway'], ['llm', 'dsh-llm'], ['session', 'dsh-session'],
-    ['persistence', 'dsh-session-persistence-jsonl', { root: join(directory, 'own-sessions') }], ['projection', 'dsh-session-projection'], ['agent', 'dsh-agent'], ['system-prompt', 'dsh-system-prompt'],
-    ['tools', 'dsh-tools', { mode: 'native' }], ['agent-loop', 'dsh-agent-loop', { agents: [], maxParallelToolCalls: 2 }], ['presets', 'dsh-agent-preset-registry', { default: 'companion' }],
-    ['goal', 'dsh-goal'], ['commands', 'dsh-commands'], ['fs', 'dsh-fs-local', { cwd }]].map(args => row(...args)),
+    ['typert', 'dsh-typert-registry'], ['connection', 'dsh-client-connection'], ['webserver', 'dsh-host-webserver', { host: '127.0.0.1', port: 0 }],
+    ['token', 'dsh-host-authentication-token'], ['gateway', 'dsh-api-gateway'], ['remote-access', 'dsh-api-remote-access'], ['llm', 'dsh-llm'], ['session', 'dsh-session-store'],
+    ['persistence', 'dsh-session-persistence-jsonl', { root: join(directory, 'own-sessions') }], ['session-data-persisted', 'dsh-session-data-persisted'],
+    ['projection', 'dsh-session-projection'], ['agent', 'dsh-agent'], ['system-prompt', 'dsh-system-prompt'],
+    ['tools', 'dsh-tools'], ['tool-registry-native', 'dsh-tool-registry-native'], ['agent-loop', 'dsh-agent-loop', { maxParallelToolCalls: 2 }],
+    ['presets', 'dsh-agent-preset-registry', { default: 'companion' }],
+    // 0.3 tool-fs, tool-bash and agent-instructions inject workingDirectory (session cwd read through ctx.fs).
+    ['goal', 'dsh-goal'], ['commands', 'dsh-commands'], ['fs', 'dsh-fs-local', { cwd }], ['working-directory', 'dsh-working-directory', { defaultDirectory: cwd }]].map(args => row(...args)),
     row('preset-companion', 'dsh-agent-preset', { id: 'companion', name: 'Companion', order: 0, plugins }), row('companion-native-host', hostModule, { enabled: true }),
     row('own-full-late', module, { role: 'late', cwd })];
   await Promise.all([...rows, ...plugins.flatMap(entry => entry.group ? entry.config : [entry])].map(entry => import(pathToFileURL(entry.name).href)));
@@ -89,11 +105,11 @@ async function fixture(withReady, signal) {
     ctx.provide('profileContext', { name: 'companion', dir: profile }); if (withReady) ctx.provide('appReady', appReady);
     // A regressed startup can own an unpublished session lease. Test cancellation
     // must dispose this authored root even when fixture() has not returned yet.
-    const cancel = () => { void ctx.root.fiber.dispose(); };
+    const cancel = () => { void ctx[ROOT].fiber.dispose(); };
     signal.addEventListener('abort', cancel, { once: true });
     ctx.effect(() => () => signal.removeEventListener('abort', cancel));
   }, pathToFileURL(anchor).href);
-  const state = stateFor(app.root);
+  const state = stateFor(app[ROOT]);
   if (withReady) {
     assert.equal(state.noReceiverBeforeReady, true);
     assert.equal(app.get('companionNativeGoals'), undefined);
@@ -105,13 +121,13 @@ async function fixture(withReady, signal) {
     const barrier = await app.get('agents').create({ sessionId: `own-full-barrier-${randomUUID()}`, meta: { cwd }, agentOptions: { provider: 'own-full-no-model', model: 'never' } });
     await barrier.dispose();
   }
-  const connection = app.get('connection'), carrier = connection.createSharedFetchHandler('/api'), host = '127.0.0.1:49944', origin = `http://${host}`;
-  const launch = new URL(connection.authenticatedUrl(`${origin}/`)); let cookie;
-  connection.authorizeIndex({ method: 'GET', url: `${launch.pathname}${launch.search}`, headers: { host } }, { writeHead(code, headers) { assert.equal(code, 303); cookie = headers['set-cookie'].split(';')[0]; }, end() {} });
+  const { connection, cookie, host, origin } = await login(app), carrier = connection.createSharedFetchHandler('/api');
   const rpc = async (method, request) => {
     const rpcId = randomUUID(), incoming = new Request(`${origin}/api/${method}`, { method: 'POST', headers: { host, origin, cookie, 'Content-Type': 'application/json' },
       body: JSON.stringify({ type: 'client-request', rpcId, method, payload: { args: method === 'ownFullPreset/read' ? {} : { request } } }) });
-    assert.equal(connection.admit(incoming).peer, connection.operator); const response = await carrier.fetch(incoming); assert.equal(response.status, 200);
+    // 0.3: Token admits the login's own owner Peer; the shared handler takes it explicitly.
+    const { peer } = connection.admit(incoming); assert.equal(peer?.principal.kind, 'owner');
+    const response = await carrier.fetch(incoming, peer); assert.equal(response.status, 200);
     const result = await response.json(); assert.equal(result.rpcId, rpcId); assert.equal(result.result.ok, true, JSON.stringify(result)); return result.result.value;
   };
   return { app, state, rpc, close: () => app.fiber.dispose() };
@@ -123,10 +139,11 @@ for (const withReady of [true, false]) test(`full actual Companion preset ${with
   let f;
   try {
     f = await fixture(withReady, t.signal);
-    const mount = livePresetMounts(f.app.fiber).find(record => record.presetId === 'companion'); assert.ok(mount); await mount.tree.await();
-    const entries = [...mount.tree.entries()].filter(entry => !entry.disabled);
-    assert.equal(entries.filter(entry => !entry.options.group).length, 12); assert.ok(entries.every(entry => entry.fiber?.state === 2));
-    const host = [...f.app.get('loader').entries()].find(entry => entry.options.id === 'companion-native-host'); assert.equal(host.fiber.state, 2);
+    const presets = f.app.get('agentPresets'), inventory = (await presets.compositionInventory()).find(record => record.id === 'companion');
+    assert.ok(inventory); assert.equal(inventory.broken, undefined, inventory.broken);
+    const rows = inventory.rows.filter(entry => entry.enabled === true);
+    assert.equal(rows.length, 12); assert.ok(rows.every(entry => entry.fiberState === ACTIVE), JSON.stringify(rows));
+    const host = [...f.app.get('loader').entries()].find(entry => entry.options.id === 'companion-native-host'); assert.equal(host.fiber.state, ACTIVE);
     assert.equal((await f.rpc('ownFullPreset/read')).operator, true); assert.ok(await f.rpc('nativeGoals/catalog', { sessionIds: [] }));
     const agent = f.state.agent; await f.app.get('agentPresets').mount(agent.ctx, 'companion');
     f.app.get('goals').create(agent, { objective: 'OWN full-preset HUMAN control proof', maxGoalRounds: 4 });
@@ -135,6 +152,6 @@ for (const withReady of [true, false]) test(`full actual Companion preset ${with
       sourceId: observation.sourceId, incarnation: observation.incarnation, generation: observation.generation, permit: observation.permit, action: 'pause' });
     assert.equal(f.app.get('goals').get(agent).phase, 'paused'); assert.equal(f.app.get('goals').get(agent).roundsStarted, 0);
     assert.equal(f.state.modelCalls, 0); assert.equal(f.state.supportCalls, 0); assert.equal(fetchCalls, 0);
-    await f.close(); assert.equal(livePresetMounts(f.app.fiber).length, 0); f = undefined;
+    await f.close(); assert.equal(presets.inspectCompositions().length, 0); f = undefined;
   } finally { if (f) await f.close(); globalThis.fetch = previousFetch; }
 });

@@ -19,10 +19,10 @@ const NEW_SCOPED = "Follow them there; more specific instructions take precedenc
 
 export const agentInstructionsTarget = Object.freeze({
   package: '@deepseek-ai/dsh-agent-instructions',
-  version: '0.2.0-rc.2',
+  version: '0.3.0-rc.1',
   path: 'lib/index.js',
-  before: 'e15b1a6340ea1cb7c64810a17049b7d930b89833fdf7b8d7868e46e7988a72e1',
-  after: '4bc3822a47eda80b5f132439eb2aac5ce2799975d5f10b2e1921f533be6e2c67',
+  before: 'c625ce069a08949d4e9e14f47587815a27416df91c2ac8c4cf05a365fb67a89d',
+  after: 'e53abe502fcbc44abe4c0439d700b10904ebff8b300ab502fff426156619ee59',
   // [old, new, exact occurrence count]: the intro also opens the replacement baseline.
   replacements: Object.freeze([[OLD_INTRO, NEW_INTRO, 2], [OLD_SCOPED, NEW_SCOPED, 1]]),
 });

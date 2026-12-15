@@ -9,6 +9,7 @@ import { OperationStore } from './operation-store.mjs';
 import { createController } from './controller.mjs';
 import { parameters, outputSchema, parseArgs } from './contracts.mjs';
 import { DSH_CLI_ANCHOR } from '../session/host-paths.mjs';
+import { isLiveRoot } from '../managed-plans/active-runtime.mjs';
 
 // Explicit internal regression fixture, never the production session_create binding.
 const legacyTool = { name: 'fixture-legacy-create', inject: ['tools', 'sessionCreateOwner'], apply(ctx) {
@@ -48,13 +49,15 @@ test('legacy INTERNAL provisioning: SDK authority/lifetime/approval, not public 
     { id: 'spill-local', config: { root: join(home, 'spill') } },
     { id: 'attachment-local', config: { root: join(home, 'attachments') } },
     { id: 'webserver', config: { host: '127.0.0.1', port: 0, compression: 'gzip', compressionLevel: 1, compressionThresholdBytes: 1024 } },
-    { id: 'web-runtime', config: { openBrowser: false, printUrl: false, surfaceContext: false, trustedHosts: [] } },
   );
   // No listening port or browser connection is needed to exercise Host public APIs.
-  for (const id of ['webserver', 'connection', 'file-uploads', 'account-controller']) patch.push({ id, disabled: true });
+  // 0.3 web-runtime is a required row that serves the web dist through the webserver's fallback seat,
+  // so it cannot activate without the webserver; it goes with it.
+  for (const id of ['webserver', 'web-runtime', 'connection', 'file-uploads', 'account-controller']) patch.push({ id, disabled: true });
   for (const [name, content] of Object.entries(files)) await writeFile(join(dir, name), name === 'cordis.patch.yml' ? YAML.stringify(patch) : content);
   const boot = await load('dsh-app-boot'); const profile = boot.loadProfileDirectory('task83-native-test', dir, anchor);
-  const origin = { name: 'companion', dir, patchPath: join(dir, 'cordis.patch.yml'), installAnchor: anchor, cwd: home, home, startedBundles: ['@deepseek-ai/dsh-base', '@deepseek-ai/dsh-web-app'], overlays: [] };
+  // DSH 0.3 ProfileContext lists --patch overlays as files (`overlayPaths`, dsh-app-boot/src/profile-context.ts).
+  const origin = { name: 'companion', dir, patchPath: join(dir, 'cordis.patch.yml'), installAnchor: anchor, cwd: home, home, startedBundles: ['@deepseek-ai/dsh-base', '@deepseek-ai/dsh-web-app'], overlayPaths: [], telemetryDisabledEnv: undefined };
   let app; let rootHandle; let openTurn = false; let childTurn;
   const phase = label => { process.stderr.write(`task83 fixture: ${label}\n`); };
   const evidence = { syntheticHome: home, productionActivation: false, modelCalls: 0, checks: [] };
@@ -87,7 +90,10 @@ test('legacy INTERNAL provisioning: SDK authority/lifetime/approval, not public 
     const agent = rootHandle.agent;
     await agent.ctx.plugin(legacyTool);
     assert.equal(app.tools.get('session_create', agent), undefined);
-    const schema = app.tools.schemas(agent).find(row => row.name === 'legacy_session_create'); assert.ok(schema); assert.equal(schema.parameters.additionalProperties, false);
+    // 0.3 removed tools.schemas(scope): getAll lists the root's entries, projected for the model by the SDK itself.
+    const { projectToolSchema } = await load('dsh-tools');
+    const definition = app.tools.getAll(agent).find(row => row.name === 'legacy_session_create'); assert.ok(definition);
+    const schema = projectToolSchema(definition, true); assert.equal(schema.parameters.additionalProperties, false);
     assert.equal(app.sessionCreateOwner.capabilities().new_project, true);
     let outcome = 'rejected'; let pending;
     const off = app.on('approval/request', async req => {
@@ -98,7 +104,10 @@ test('legacy INTERNAL provisioning: SDK authority/lifetime/approval, not public 
     agent.session.append('turn/start', { turn: 1 }); openTurn = true;
     phase('ready; entering rejected body gate');
     let seq = 0;
-    const invoke = (args, subject = agent) => app.tools.execute({ name: 'legacy_session_create', callId: ToolCallId(`task83-native-${++seq}`), arguments: args, agent: subject, signal: new AbortController().signal });
+    // 0.3 executes a batch of model tool calls with JSON arguments through the root registry.
+    const callTool = async (name, args, subject) => (await app.tools.execute({
+      calls: [{ type: 'tool-call', id: ToolCallId(`task83-native-${++seq}`), name, arguments: JSON.stringify(args) }], agent: subject, signal: new AbortController().signal })).results[0].result;
+    const invoke = (args, subject = agent) => callTool('legacy_session_create', args, subject);
     const request = { version: 1, owner_intent: 'Autoria fixture: projeto novo vazio', target: { kind: 'new_project', name: 'NativeProject' } };
     // An unrelated pre-hook allow cannot erase a gate inside the actual registered body.
     const preAllow = app.on('tools/pre-execute', async (exec, next) => exec.name === 'legacy_session_create' ? { kind: 'allow' } : next(), { prepend: true });
@@ -121,7 +130,7 @@ test('legacy INTERNAL provisioning: SDK authority/lifetime/approval, not public 
     await child.ctx.plugin(legacyTool);
     const workspace = await app.workspaceRegistry.resolveByPath(child.session.header.cwd); assert.ok(workspace.sessionIds.includes(child.id));
     const policy = app.sandboxPolicy.resolve({ session: child.session }); assert.equal(app.sessionCreateAuthority.allows({ agent: child }, policy), true);
-    const execute = (name, args, subject = child) => app.tools.execute({ name, callId: ToolCallId(`task83-native-${++seq}`), arguments: args, agent: subject, signal: new AbortController().signal });
+    const execute = (name, args, subject = child) => callTool(name, args, subject);
     const nested = join(child.session.header.cwd, 'nested', 'report.txt');
     assert.equal((await execute('write', { file_path: nested, content: 'AUTHORED FIXTURE' })).isError, false);
     assert.equal(await readFile(nested, 'utf8'), 'AUTHORED FIXTURE');
@@ -135,7 +144,8 @@ test('legacy INTERNAL provisioning: SDK authority/lifetime/approval, not public 
     assert.equal((await execute('write', { file_path: join(child.session.header.cwd, 'no-proof.txt'), content: 'NO' }, legacyHandle.agent)).isError, true);
     await legacyHandle.dispose();
     assert.equal(evidence.modelCalls, 0);
-    assert.ok(app.agents.roots().includes(child), 'Provisioned Agent must be a native root, not caller-owned subagent');
+    // 0.3 removed agents.roots(): a live root is a listed Agent the subagent service owns as its own root.
+    assert.ok(app.agents.list().includes(child) && isLiveRoot(app.agents, app.get('subagents'), child), 'Provisioned Agent must be a native root, not caller-owned subagent');
     agent.session.append('turn/end', { turn: 1, reason: { kind: 'completed' } }); openTurn = false;
     await rootHandle.dispose(); rootHandle = undefined;
     assert.equal(app.agents.get(child.id), child, 'Disposing the initiating caller must not dispose the new root');

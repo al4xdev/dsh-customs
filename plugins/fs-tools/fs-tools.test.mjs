@@ -1,6 +1,12 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { apply, isImagePath, mergeRead, READ_DESCRIPTION } from './index.mjs';
+import { resolveHost } from '../common.mjs';
+import * as fsTools from './index.mjs';
+import { isImagePath, mergeRead, READ_DESCRIPTION } from './index.mjs';
+
+const { Context } = await import(resolveHost('@deepseek-ai/cordis'));
+const { ToolRuntime } = await import(resolveHost('@deepseek-ai/dsh-tools'));
+const NativeRegistry = await import(resolveHost('@deepseek-ai/dsh-tool-registry-native'));
 
 const textDef = {
   name: 'read', description: 'stock', parameters: { type: 'object' },
@@ -44,22 +50,49 @@ test('without the attachments service an image read fails clearly and text still
   assert.equal((await merged.execute({ file_path: 'a.txt' })).lines.length, 1);
 });
 
-test('the stock plugin, run through the adapter, exposes read/write/edit only and drops the read/edit prose', () => {
-  const registered = [], sections = [], effects = [];
-  const fakeTools = { register(def) { registered.push(def); return () => {}; }, get: () => undefined };
-  const base = {
-    tools: fakeTools,
-    systemPrompt: { section(s) { sections.push(s.name); return () => {}; }, getSectionOrder: () => 0 },
-    fs: {},
-    get: () => undefined,
-    on: () => () => {}, emit() {}, waterfall: async () => undefined,
-    effect(fn) { effects.push(fn); return () => {}; },
-    // The attachments-gated callback runs at once, in a child scope, as cordis does on mount.
-    inject(_deps, callback) { callback(base); return () => {}; },
-  };
-  apply(base, { readLimit: 2000, readMaxLineLength: 2000, readMaxBytes: 51200, readStreamMinSize: 1048576 });
-  assert.deepEqual(registered.map(d => d.name).sort(), ['edit', 'read', 'write']);
-  assert.equal(registered.find(d => d.name === 'read').description, READ_DESCRIPTION);
-  assert.ok(!sections.includes('tool:read') && !sections.includes('tool:edit'));
-  assert.ok(sections.includes('tool:write'));
+test('the merged read carries no guidance of its own', () => {
+  const merged = mergeRead({ ...textDef, guidance: { order: 'TOOL_READ', text: 'Use the read tool' } }, () => imageDef);
+  assert.equal('guidance' in merged, false);
+});
+
+// The real ToolsService, not a fake: since DSH 0.3 it turns a definition's `guidance` into the
+// `tool:<name>` section itself, so only the sections it registers show what the model reads.
+test('the stock plugin, run through the adapter, exposes read/write/edit only and drops the read/edit prose', async t => {
+  const ctx = new Context();
+  const sections = [];
+  ctx.provide('systemPrompt', {
+    tools() {}, getSectionOrder: () => 0,
+    section(section) { sections.push(section); return () => { sections.splice(sections.indexOf(section), 1); }; },
+  });
+  new ToolRuntime(ctx);
+  ctx.provide('fs', {});
+  ctx.provide('workingDirectory', {});
+  // A mounted attachment store is what makes the stock plugin define read_image.
+  ctx.provide('attachments', {});
+  await ctx.plugin(NativeRegistry);
+  // An explicit applyPatch must not bring the retired stock apply_patch back either.
+  const fiber = ctx.plugin(fsTools, { applyPatch: true });
+  await fiber;
+  t.after(() => fiber.dispose());
+  assert.deepEqual(ctx.tools.getAll().map(d => d.name).sort(), ['edit', 'read', 'write']);
+  const read = ctx.tools.get('read');
+  assert.equal(read.description, READ_DESCRIPTION);
+  assert.equal(read.guidance, undefined);
+  assert.equal(ctx.tools.get('edit').guidance, undefined);
+  assert.equal(read.output.schema.oneOf.length, 2);
+  assert.deepEqual(sections.map(s => s.name), ['tool:write']);
+});
+
+test('without the attachments service the adapter still registers the text read', async t => {
+  const ctx = new Context();
+  ctx.provide('systemPrompt', { tools() {}, getSectionOrder: () => 0, section: () => () => {} });
+  new ToolRuntime(ctx);
+  ctx.provide('fs', {});
+  ctx.provide('workingDirectory', {});
+  await ctx.plugin(NativeRegistry);
+  const fiber = ctx.plugin(fsTools, {});
+  await fiber;
+  t.after(() => fiber.dispose());
+  assert.deepEqual(ctx.tools.getAll().map(d => d.name).sort(), ['edit', 'read', 'write']);
+  await assert.rejects(ctx.tools.get('read').execute({ file_path: 'shot.png' }, {}), /no attachment service is mounted/);
 });

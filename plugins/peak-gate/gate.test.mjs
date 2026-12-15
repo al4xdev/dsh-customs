@@ -20,7 +20,6 @@ test('defaults gate only the DeepSeek official route', () => {
   assert.equal(s.maxWaitMs, 5 * 3_600_000);
   assert.equal(planWait({ provider: 'deepseek-official' }, s, PEAK).wait, true);
   assert.equal(planWait({ provider: 'openai-codex' }, s, PEAK).wait, false);
-  assert.equal(planWait({ provider: 'google-antigravity' }, s, PEAK).wait, false);
 });
 
 test('outside a peak window nothing is held', () => {

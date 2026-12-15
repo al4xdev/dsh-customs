@@ -46,11 +46,6 @@ const protection = `# owner model and permissions must remain byte-identical
 - id: sandbox-policy
   config: { mode: workspace-write, approval: ask, cwd: !!js process.cwd() }
 `;
-const fork = (root, cap = 86400000) => `- insert:
-    - id: antigravity-quota-retry
-      name: ${root}/plugins/antigravity-quota-retry/index.mjs
-      config: { maxQuotaWaitMs: ${cap} }
-`;
 const optout = `# explicit native zero must survive both sync and migration
 - id: dsh-tui-auth
   config:
@@ -58,8 +53,8 @@ const optout = `# explicit native zero must survive both sync and migration
       openai-codex: { mode: normal, maxRetries: 0 }
 `;
 
-for (const profile of RESILIENCE_PROFILES) test(`${profile}: fresh controller activation disables native retry, removes fork, preserves owner config and is idempotent`, () => {
-  const f = fixture({ profiles: [profile], source: root => protection + '- id: llm-retry\n  disabled: false\n' + fork(root) });
+for (const profile of RESILIENCE_PROFILES) test(`${profile}: fresh controller activation disables native retry, preserves owner config and is idempotent`, () => {
+  const f = fixture({ profiles: [profile], source: () => protection + '- id: llm-retry\n  disabled: false\n' });
   const before = f.text(profile), check = f.run(['--check', '--profile', profile]);
   assert.equal(check.status, 1); assert.equal(f.text(profile), before, '--check never writes');
   assert(check.report.reports[0].resilience.reasons.includes('disable-native-retry-engine'));
@@ -67,7 +62,6 @@ for (const profile of RESILIENCE_PROFILES) test(`${profile}: fresh controller ac
   assert.equal(applied.status, 0); assert.equal(applied.report.reports[0].written, true);
   const final = f.text(profile), rows = inserted(final);
   assert(final.includes(protection)); assert.equal(native(final).disabled, true);
-  assert(!rows.some(row => row.id === 'antigravity-quota-retry'));
   for (const id of ['alex-llm-resilience', 'alex-codex-transient-close', 'alex-agent-self-heal']) assert.equal(rows.filter(row => row.id === id).length, 1);
   assert(rows.find(row => row.id === 'alex-agent-self-heal').name.endsWith('/lib/index-v7-unified.mjs'));
   assert(rows.find(row => row.id === 'alex-llm-resilience').name.endsWith('/lib/index-v6-unified.mjs'));
@@ -118,7 +112,7 @@ test('explicit finite native policy fields are migrated without native resolved 
 });
 
 test('a controller-free manifest leaves native engines/custom policies untouched and needs no helper deployment', () => {
-  const f = fixture({ global: false, extras: [{ id: 'alex-example', module: 'example/index.mjs' }], source: root => protection + '- id: llm-retry\n  disabled: false\n' + '- id: dsh-tui-auth\n  config: { retryPolicies: { custom: { mode: always } } }\n' + fork(root, 123) });
+  const f = fixture({ global: false, extras: [{ id: 'alex-example', module: 'example/index.mjs' }], source: () => protection + '- id: llm-retry\n  disabled: false\n' + '- id: dsh-tui-auth\n  config: { retryPolicies: { custom: { mode: always } } }\n' });
   // Match legacy consumers that copy only activate + its selector into a repo.
   const copied = join(f.root, 'tools/activate.mjs');
   write(copied, readFileSync(script, 'utf8'));
@@ -128,24 +122,22 @@ test('a controller-free manifest leaves native engines/custom policies untouched
   assert.equal(f.run(['--write', '--profile', 'dsh-tui'], copied).status, 0);
   const final = f.text('dsh-tui');
   assert.equal(native(final).disabled, false); assert(!controller(final));
-  assert(final.includes('mode: always')); assert(final.includes('maxQuotaWaitMs: 123'));
+  assert(final.includes('mode: always'));
   assert(original.includes(protection) && final.includes(protection));
   assert.equal(f.run(['--check', '--profile', 'dsh-tui'], copied).status, 0);
 });
 
 test('generic overlay synchronization never applies root resilience migration or adds global parents', () => {
-  const f = fixture({ profiles: [], extras: [{ id: 'alex-example', module: 'example/index.mjs' }], overlay: root => '- id: llm-retry\n  disabled: false\n' + fork(root) });
+  const f = fixture({ profiles: [], extras: [{ id: 'alex-example', module: 'example/index.mjs' }], overlay: () => '- id: llm-retry\n  disabled: false\n' });
   assert.equal(f.run(['--write']).status, 0);
   const final = readFileSync(join(f.root, 'plugins/cordis.patch.yml'), 'utf8');
   assert.equal(native(final).disabled, false);
-  assert(inserted(final).some(row => row.id === 'antigravity-quota-retry'));
   assert(!inserted(final).some(row => ['alex-llm-resilience', 'alex-codex-transient-close', 'alex-agent-self-heal'].includes(row.id)));
   assert.equal(f.run(['--check']).status, 0);
 });
 
 for (const [name, invalid] of [
   ['custom always policy', () => '- id: dsh-tui-auth\n  config: { retryPolicies: { custom: { mode: always } } }\n'],
-  ['custom fork cap', root => fork(root, 123)],
 ]) test(`${name} refuses every selected write before any file changes`, () => {
   const f = fixture({ profiles: ['dsh-tui', 'companion'], source: (root, profile) => profile === 'dsh-tui' ? '[]\n' : protection + invalid(root) });
   const before = Object.fromEntries(['dsh-tui', 'companion'].map(profile => [profile, f.text(profile)]));

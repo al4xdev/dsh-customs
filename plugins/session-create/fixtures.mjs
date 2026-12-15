@@ -21,7 +21,7 @@ export async function fixture() {
     } },
     sessions: { async flush() { return true; } },
     agentDefaultModel: { currentSelection: () => ({ provider: 'fixture', model: 'never-dispatch', reasoningEffort: 'low' }), saveSelection() { effects.saveDefault++; throw new Error('PROHIBITED'); } },
-    sessionProjections: { snapshot: () => ({ values: { modelSelection: { next: null } } }) },
+    sessionProjections: { getProjections: () => ({ values: { modelSelection: { next: null } } }) },
     agentPresets: { composedPreset: agentCtx => contexts.get(agentCtx), readDocument: async () => ({ agentPreset: 'companion', content: 'synthetic preset' }), composeFrom(agentCtx, parent) { const preset = contexts.get(parent); contexts.set(agentCtx, preset); return preset; } },
     sandboxPolicy: { resolve: ({ session }) => ({ mode: 'workspace-write', workspaceRoot: session.header.cwd }) },
     sessionPersistence: { async stat() { return undefined; } },

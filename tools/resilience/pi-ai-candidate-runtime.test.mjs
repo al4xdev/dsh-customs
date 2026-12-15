@@ -121,10 +121,12 @@ test('actual PiAiAdapter + SDK singleton + bridge + contextual owner recover ten
     assert.equal(dto.code, 'SERVER'); assert.equal(dto.status, 500); assert.equal(dto.requestId, `fixture-http-${index}`);
     assert.equal(dto.providerRetryAfterMs, undefined);
     assert(!JSON.stringify(dto).includes('CANARY'));
-    // This host may classify the client's display-string "500" as SERVER;
-    // that does not preserve the actual status, requestId or safe message.
-    assert.equal(result.rawFinishes[index].reason.failure.status, undefined);
-    assert.equal(result.rawFinishes[index].reason.failure.requestId, undefined);
+    // DSH 0.3 + pi-ai 1.10: the native adapter itself now keeps the actual status
+    // and requestId (0.2 only classified the client's display string "500" as
+    // SERVER). Its message is still the raw provider text, never the safe one:
+    // only the bridge's normalized failure below may reach the durable audit.
+    assert.equal(result.rawFinishes[index].reason.failure.status, 500);
+    assert.equal(result.rawFinishes[index].reason.failure.requestId, `fixture-http-${index}`);
     assert.notEqual(result.rawFinishes[index].reason.failure.message, 'Provider failure (SERVER)');
     const failure = result.outerFinishes[index].reason.failure;
     assert.deepEqual(failure, { code: 'SERVER', message: 'Provider failure (SERVER)', status: 500, requestId: `fixture-http-${index}` });

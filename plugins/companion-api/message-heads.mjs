@@ -3,6 +3,8 @@ import { resolveHost } from '../common.mjs';
 import { companionMetadata, refusal } from './contracts.mjs';
 import { parseMessageHeadsRequest, parseMessageHeadsOutput, MESSAGE_PREVIEW_MAX_CODE_POINTS } from './message-heads-contracts.mjs';
 import { activityTime } from './activity-order.mjs';
+import { rootOf } from './root.mjs';
+import { jsonlPersistenceRoot } from '../session/contracts.mjs';
 const { buildSessionEventRecords } = await import(resolveHost('@deepseek-ai/dsh-session-query'));
 const { symbols: { original } } = await import(resolveHost('@deepseek-ai/cordis'));
 
@@ -88,11 +90,11 @@ function consumeJson(value, session, batch, limits, check) {
 export function createMessageHeads(ctx, options = {}, trusted = {}) {
   if (Object.keys(trusted).some(key => key !== 'onActivity') || trusted.onActivity !== undefined && typeof trusted.onActivity !== 'function') throw new TypeError('Invalid trusted metadata callback');
   const onActivity = trusted.onActivity;
-  const owner = onActivity ? ctx.fiber : undefined, root = onActivity ? ctx.root : undefined;
+  const owner = onActivity ? ctx.fiber : undefined, root = onActivity ? rootOf(ctx) : undefined;
   const rootFiber = root?.fiber, ownerUid = owner?.uid, rootUid = rootFiber?.uid;
   const profile = onActivity ? ctx.get('profileContext') : undefined, profileDir = profile?.dir;
   const bridgeCurrent = () => !closed && integer(ownerUid) && integer(rootUid) && owner.uid === ownerUid && rootFiber.uid === rootUid &&
-    ctx.fiber === owner && ctx.root === root && root.fiber === rootFiber && ctx.get('profileContext') === profile && root.get('profileContext') === profile &&
+    ctx.fiber === owner && rootOf(ctx) === root && root.fiber === rootFiber && ctx.get('profileContext') === profile && root.get('profileContext') === profile &&
     profile?.name === 'companion' && typeof profileDir === 'string' && profileDir.length > 0 && profile.dir === profileDir;
   if (Object.keys(options).some(key => !Object.hasOwn(MESSAGE_HEADS_LIMITS, key))) throw new TypeError('Unsupported message metadata option');
   const limits = { ...MESSAGE_HEADS_LIMITS, ...options };
@@ -207,7 +209,8 @@ export function createMessageHeads(ctx, options = {}, trusted = {}) {
           } else {
             // This bounds known uncompressed input at admission, NOT SDK decode under a concurrent append race.
             // The public observer has no max-decode option; compressed/unknown-size cold inputs stay unknown.
-            if (persistence.name !== 'session-persistence-jsonl' || persistence.config?.compression !== 'none' ||
+            // 0.3 names every backend `sessionPersistence`, so JSONL is recognized by its own surface.
+            if (jsonlPersistenceRoot(persistence) === undefined || persistence.config?.compression !== 'none' ||
                 !integer(snapshot.sizeBytes) || snapshot.sizeBytes > limits.sessionBytes) throw new Unavailable();
           }
           observation = await wait(() => query.observeSession(sessionId, { signal: controller.signal, projectionMode: 'none' }),

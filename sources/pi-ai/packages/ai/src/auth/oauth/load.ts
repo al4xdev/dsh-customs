@@ -1,20 +1,26 @@
 import type { OAuthAuth } from "../types.ts";
+import type { GoogleAiUltraClient } from "./google-ai-ultra.ts";
 
 /**
  * Loads an OAuth flow module through a variable specifier so bundlers cannot
  * follow the import into Node-only flow code (`node:http` callback servers,
  * `node:crypto` PKCE). The `.ts`/`.js` rewrite keeps the trick working from
- * both source and built output.
+ * both source and built output. The specifier is resolved against this
+ * module's URL, not left relative: a bundler inlining this file (Chord's
+ * worker base) keeps the variable import, which would otherwise resolve
+ * against the bundle's location.
  */
 const importOAuthModule = (specifier: string): Promise<unknown> => {
 	const runtimeSpecifier = import.meta.url.endsWith(".js") ? specifier.replace(/\.ts$/, ".js") : specifier;
-	return import(runtimeSpecifier);
+	return import(new URL(runtimeSpecifier, import.meta.url).href);
 };
 
 type OAuthFlowLoaders = {
 	anthropic: () => OAuthAuth | Promise<OAuthAuth>;
 	openaiCodex: () => OAuthAuth | Promise<OAuthAuth>;
+	openaiChatGPT: () => OAuthAuth | Promise<OAuthAuth>;
 	githubCopilot: () => OAuthAuth | Promise<OAuthAuth>;
+	googleAiUltra: (client: GoogleAiUltraClient) => OAuthAuth | Promise<OAuthAuth>;
 	openrouter: () => OAuthAuth | Promise<OAuthAuth>;
 	kimiCoding: () => OAuthAuth | Promise<OAuthAuth>;
 	meta: () => OAuthAuth | Promise<OAuthAuth>;
@@ -39,9 +45,23 @@ export const loadOpenAICodexOAuth = async (): Promise<OAuthAuth> => {
 	return ((await importOAuthModule("./openai-codex.ts")) as { openaiCodexOAuth: OAuthAuth }).openaiCodexOAuth;
 };
 
+export const loadOpenAIChatGPTOAuth = async (): Promise<OAuthAuth> => {
+	if (bundledLoaders) return bundledLoaders.openaiChatGPT();
+	return ((await importOAuthModule("./openai-chatgpt.ts")) as { openaiChatGPTOAuth: OAuthAuth }).openaiChatGPTOAuth;
+};
+
 export const loadGitHubCopilotOAuth = async (): Promise<OAuthAuth> => {
 	if (bundledLoaders) return bundledLoaders.githubCopilot();
 	return ((await importOAuthModule("./github-copilot.ts")) as { githubCopilotOAuth: OAuthAuth }).githubCopilotOAuth;
+};
+
+export const loadGoogleAiUltraOAuth = async (client: GoogleAiUltraClient): Promise<OAuthAuth> => {
+	if (bundledLoaders) return bundledLoaders.googleAiUltra(client);
+	return (
+		(await importOAuthModule("./google-ai-ultra.ts")) as {
+			createGoogleAiUltraOAuth: (client: GoogleAiUltraClient) => OAuthAuth;
+		}
+	).createGoogleAiUltraOAuth(client);
 };
 
 export const loadOpenRouterOAuth = async (): Promise<OAuthAuth> => {

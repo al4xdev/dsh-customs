@@ -39,12 +39,13 @@ test('broken symlinks cannot bypass absent canonical runtime checks', async t =>
 });
 
 test('runtime owns direct physical Pi identity for every dependency caller', () => {
-  const pkg = runtimePackage({ tui: '/artifacts/tui.tgz', antigravity: '/artifacts/ag.tgz', pi: '/artifacts/pi.tgz' });
+  const pkg = runtimePackage({ tui: '/artifacts/tui.tgz', pi: '/artifacts/pi.tgz' });
+  assert.deepEqual(Object.keys(pkg.dependencies).sort(), ['@deepseek-ai/dsh', '@deepseek-harness-tui/dsh-tui', '@earendil-works/pi-ai', '@modelcontextprotocol/server', 'pnpm', 'yaml']);
   assert.equal(pkg.overrides['@earendil-works/pi-ai'], '$@earendil-works/pi-ai');
   assert.equal(pkg.dependencies['@earendil-works/pi-ai'], 'file:/artifacts/pi.tgz');
-  assert.equal(pkg.dependencies['@deepseek-ai/dsh'], '0.2.0-rc.2');
+  assert.equal(pkg.dependencies['@deepseek-ai/dsh'], '0.3.0-rc.1');
   assert.equal(pkg.dependencies.yaml, '2.9.1');
-  assert.throws(() => runtimePackage({ tui: 'relative', antigravity: '/ag', pi: '/pi' }));
+  assert.throws(() => runtimePackage({ tui: 'relative', pi: '/pi' }));
 });
 
 test('default/help CLI does not reserve paths or execute subprocesses', async () => {

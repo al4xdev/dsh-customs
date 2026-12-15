@@ -56,7 +56,8 @@ export async function provision(ctx, exec, authority, intent, lease, { installMo
         setup(agentCtx, agent) {
           // composeFrom retains the exact public caller preset revision, not a new default revision.
           if (ctx.agentPresets.composeFrom(agentCtx, exec.agent.ctx) !== 'companion') fail('preset_changed');
-          installModelSelection(agentCtx, { current: { ...intent.binding.model }, assembled: undefined });
+          // 0.3 installModelSelection(agentCtx) only adds the model-switch notice; the route is agentOptions above.
+          installModelSelection(agentCtx);
           return { commit() {
             if (hash(liveBinding(ctx, exec, authority)) !== hash({ caller: intent.binding.caller, cwd: intent.binding.cwd, policy: intent.binding.policy, model: intent.binding.model, approval: intent.binding.approval, new_permission: intent.binding.new_permission, epoch: intent.binding.epoch })) fail('configuration_changed');
             if (intent.cwd !== authority.root) authority.register(agent, { ...intent, directory_fact: facts.destination, root_fact: facts.root, projects_fact: facts.projects });

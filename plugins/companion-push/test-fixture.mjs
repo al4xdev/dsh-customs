@@ -15,18 +15,28 @@ export function root() {
   mkdirSync('.dumps', { recursive: true });
   return mkdtempSync(resolve('.dumps/task101-push-backend-'));
 }
+// DSH 0.3 root key (`ctx[Context.root]`, cordis/src/utils.ts `symbols.root`).
+const ROOT = Symbol.for('cordis.root');
 export function fixture(options = {}) {
   const directory = options.directory ?? root(), profile = { name: 'companion', dir: directory };
-  const scope = {}, operator = { ctx: { fiber: { isDisposed: false } } };
-  const connection = { operator }, agents = new Map(), allowed = new Set(['own-session']);
+  // 0.3 Peer shape (dsh-client-connection/src/peer.ts): owner principal, lifetime signal, and a scope context
+  // keyed by the Peer itself. `operator` is the authenticated caller; Connection keeps only its in-process
+  // `browserPeer`, which the background outbox uses (there is no Connection operator any more).
+  const app = { fiber: { uid: 0 } }, scope = {}, lifetimes = new Map();
+  const peer = (id, uid) => {
+    const lifetime = new AbortController(), value = { id, principal: { kind: 'owner' }, signal: lifetime.signal, ctx: { [ROOT]: app, fiber: { uid } } };
+    value.ctx.scope = value; lifetimes.set(value, lifetime); return value;
+  };
+  const operator = peer('own-caller', 2), hostPeer = peer('own-host-peer', 1);
+  const connection = { browserPeer: hostPeer }, agents = new Map(), allowed = new Set(['own-session']);
   const presets = { composedPreset: ctx => ctx.preset ?? 'companion' };
   const services = { profileContext: profile, connection,
-    agents: { get: id => agents.get(id), roots: () => [...agents.values()] }, goals: { get: agent => agent.goal }, agentPresets: presets };
-  const warnings = [], ctx = { get: key => services[key], logger: { warn: message => warnings.push(message) } };
+    agents: { get: id => agents.get(id), list: () => [...agents.values()] }, goals: { get: agent => agent.goal }, agentPresets: presets };
+  const warnings = [], ctx = { [ROOT]: app, scope, get: key => services[key], logger: { warn: message => warnings.push(message) } };
   const sends = []; let clock = 1800000000000;
   const sender = options.sender ?? { ready: () => true, status: () => 'ready', close() {},
     async send(work) { sends.push(work); return options.sendResult ?? { ok: true }; } };
-  const helpers = { scopeOf: () => scope, scopeChainOf: () => [scope], foldGoal, identityOf: x => x,
+  const helpers = { scopeOf: context => context?.scope, scopeChainOf: () => [scope], foldGoal, identityOf: x => x,
     ownsSession: id => allowed.has(id), now: () => clock, sender, ...options.helpers };
   const selectedConfig = options.config ?? config;
   const source = createGoalPush(ctx, helpers, selectedConfig);
@@ -48,7 +58,8 @@ export function fixture(options = {}) {
     agents.set(sessionId, agent);
     return { agent, change: { operation: 'complete', goal: complete, ref: { id: goalId, revision } } };
   }
-  return { source, directory, profile, services, ctx, scope, operator, allowed, agents, warnings, sends, helpers,
+  return { source, directory, profile, services, ctx, scope, operator, hostPeer, allowed, agents, warnings, sends, helpers, peer,
+    dispose: value => lifetimes.get(value).abort(),
     advance: ms => { clock += ms; }, request, call, completion,
     state: () => JSON.parse(readFileSync(join(directory, 'companion-push/state-v1.json'), 'utf8')),
     close: () => source.close() };

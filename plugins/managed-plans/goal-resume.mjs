@@ -1,11 +1,12 @@
+import { isLiveRoot } from './active-runtime.mjs';
+
 const result = (status, message) => ({ status, message });
 const stopped = phase => phase === 'paused' || phase === 'blocked';
 const positive = value => Number.isSafeInteger(value) && value > 0;
 
 function isRootLive(ctx, agent) {
   if (!agent?.session || typeof agent.id !== 'string' || agent.session.id !== agent.id) return false;
-  if (ctx.agents?.get?.(agent.id) !== agent || agent.session.header?.origin === 'subagent') return false;
-  return typeof ctx.agents.roots !== 'function' || ctx.agents.roots().includes(agent);
+  return isLiveRoot(ctx.agents, typeof ctx.get === 'function' ? ctx.get('subagents') : undefined, agent);
 }
 function service(ctx) {
   const goals = typeof ctx.get === 'function' ? ctx.get('goals') : undefined;

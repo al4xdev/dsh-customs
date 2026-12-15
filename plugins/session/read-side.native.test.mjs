@@ -30,12 +30,16 @@ function user(seq, text) {
   return { seq, time: seq + 1, type: 'user/message', surfaceOp: 'append', data: { id: `message-${seq}`, role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text }] } };
 }
 async function setup(t, openAt = 'never') {
-  const [{ Context }, session, persistence, query, sqlite] = await Promise.all([load('cordis'), load('dsh-session'), load('dsh-session-persistence-jsonl'), load('dsh-session-query'), load('dsh-session-query-sqlite')]);
+  const [{ Context }, session, store, persistence, data, projections, query, sqlite] = await Promise.all([load('cordis'), load('dsh-session'), load('dsh-session-store'), load('dsh-session-persistence-jsonl'), load('dsh-session-data-persisted'), load('dsh-session-projection'), load('dsh-session-query'), load('dsh-session-query-sqlite')]);
   const root = await authoredRoot();
   const ctx = new Context();
   t.after(async () => ctx.fiber.dispose());
-  await ctx.plugin(session.default);
-  await ctx.plugin(persistence.default, { root: join(root, 'logs'), compression: 'zstd' });
+  // DSH 0.3 layout (dsh-base bundle order): the store left dsh-session, JSONL is a module
+  // plugin, and the query engines read through session data and projections.
+  await ctx.plugin(store.default);
+  await ctx.plugin(persistence, { root: join(root, 'logs'), compression: 'zstd' });
+  await ctx.plugin(data.default);
+  await ctx.plugin(projections.default);
   await ctx.plugin(sqlite.default, { path: join(root, 'derived-index.sqlite'), openAt, journalMode: 'wal' });
   const header = { id: session.SessionId('authored-native/α'), version: session.SESSION_FORMAT_VERSION, createdAt: 100, cwd: '/authored/project', isSeeded: false };
   const writer = await ctx.sessionPersistence.create(header);
@@ -122,10 +126,18 @@ test('installed SDK: live-only unflushed history is visible, surface-aware, and 
   const f = await setup(t);
   const before = await hashes(join(f.root, 'logs'));
   const id = f.session.SessionId('authored-live/α');
-  const live = f.ctx.sessions.create(id, { meta: { cwd: '/authored/live' } });
+  // DSH 0.3 removed sessions.create: build the data, then prepare/enter/announce the live Session,
+  // without the flush that would store it (upgrade guide v0.2.3-alpha.3 session-construction-data).
+  const data = await f.ctx.sessionData.create(f.session.buildSessionHeader(id, { cwd: '/authored/live' }));
+  const live = f.ctx.sessions.prepare(data, { mode: 'create' });
+  t.after(f.ctx.sessions.enter(live));
+  f.ctx.sessions.announce(live);
   live.append('user/message', user(0, 'original live needle').data, { surfaceOp: 'append' });
   live.append('user/message', user(1, 'unflushed live tail needle').data, { surfaceOp: 'append' });
-  assert.equal(await f.ctx.sessionPersistence.stat(id), undefined);
+  // 0.3 persisted data is visible to its own backend at once, under an in-memory revision;
+  // the unchanged log hashes below prove nothing reached disk.
+  const stat = await f.ctx.sessionPersistence.stat(id);
+  assert.ok(stat === undefined || String(stat.revision).startsWith('memory:'), JSON.stringify(stat));
   const context = await f.api.execute({ operation: 'context', sessionId: id }, exec);
   assert.equal(context.source, 'live'); assert.equal(context.durableThroughSeq, null); assert.equal(context.originalRequestConfirmed, true);
   assert.ok(context.events.some(event => event.text.includes('unflushed')));

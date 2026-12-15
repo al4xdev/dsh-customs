@@ -5,14 +5,19 @@
 // Why an adapter and not a fork: the stock package owns the windowed text read, the sandbox
 // escalation, the observation events and the TUI cards, none of which needs to change.
 // Only what the model sees changes, so the stock `apply` runs against a context whose
-// `tools.register`, `systemPrompt.section` and `inject` are intercepted:
+// `tools.register` and `inject` are intercepted:
 // - `read` is registered merged with `read_image`, which the stock plugin only defines while
 //   the attachments service is mounted (inside `ctx.inject(['attachments'], …)`), so the image
 //   half is bound late and drops out again when that service goes away;
-// - the `tool:read` section ("Use the read tool — not shell commands like cat") is dropped: in
+// - the `tool:read` guidance ("Use the read tool — not shell commands like cat") is dropped: in
 //   a bash-first preset the shell is the normal way to look at text;
-// - the `tool:edit` section is dropped because it is no longer true: `alex-file-observation-coverage`
+// - the `tool:edit` guidance is dropped because it is no longer true: `alex-file-observation-coverage`
 //   lets an edit through without a prior read (its exact context is the proof).
+// Since DSH 0.3 a stock tool carries its prompt text as `defineTool({ guidance })`, and
+// `ctx.tools.register` adds the `tool:<name>` section itself (dsh-tools ToolsService.register),
+// so the guidance is stripped from the definition; intercepting `systemPrompt.section` no longer
+// sees it. `apply_patch` stays off: 0.3 defaults it to the value of `edit`, but it was retired on
+// 2026-11-13 and `alex-apply-patch` owns that name when it comes back.
 // Frontier models, trained on Claude Code, call their file reader for images and read text
 // through the shell; in the reference Fable session all six `Read` calls were PNGs.
 import { extname } from 'node:path';
@@ -25,7 +30,7 @@ export const inject = stock.inject;
 export const Config = stock.Config;
 
 const IMAGE_EXTENSIONS = new Set(['.png', '.jpg', '.jpeg', '.webp', '.gif']);
-const DROPPED_SECTIONS = new Set(['tool:read', 'tool:edit']);
+const DROPPED_GUIDANCE = new Set(['read', 'edit']);
 export const READ_DESCRIPTION = 'Read a file. A text file returns line-numbered content (offset and limit page through a large one); a PNG/JPEG/WebP/GIF file returns the image itself, downscaled when large.';
 
 export const isImagePath = path => typeof path === 'string' && IMAGE_EXTENSIONS.has(extname(path).toLowerCase());
@@ -35,6 +40,7 @@ export const isImagePath = path => typeof path === 'string' && IMAGE_EXTENSIONS.
  * `read_image` definition while it exists, else undefined.
  */
 export function mergeRead(text, imageTool) {
+  text = withoutGuidance(text);
   const pick = args => (isImagePath(args?.file_path) ? imageTool() : undefined);
   const imageOnly = args => ({ file_path: args.file_path });
   const merged = {
@@ -94,6 +100,13 @@ const IMAGE_OUTPUT_SCHEMA = {
 // Only reachable if the image half went away between execute and render.
 const fallbackImageRender = value => [{ type: 'text', text: `${value.path}: image (${value.image.width}x${value.image.height})` }];
 
+/** The definition without its `guidance`, so registering it adds no system-prompt section. */
+export function withoutGuidance(definition) {
+  if (definition?.guidance === undefined) return definition;
+  const { guidance: _dropped, ...rest } = definition;
+  return rest;
+}
+
 export function apply(ctx, config) {
   let textRead, imageRead;
   const view = scope => {
@@ -109,20 +122,13 @@ export function apply(ctx, config) {
           textRead = definition;
           return scope.tools.register(mergeRead(textRead, () => imageRead));
         }
-        return scope.tools.register(definition);
-      },
-    });
-    const systemPrompt = intercept(scope.systemPrompt, {
-      section(section) {
-        if (DROPPED_SECTIONS.has(section.name)) return () => {};
-        return scope.systemPrompt.section(section);
+        return scope.tools.register(DROPPED_GUIDANCE.has(definition.name) ? withoutGuidance(definition) : definition);
       },
     });
     return intercept(scope, {
       tools,
-      systemPrompt,
       inject: (deps, callback, ...rest) => scope.inject(deps, child => callback(view(child)), ...rest),
     });
   };
-  return stock.apply(view(ctx), config);
+  return stock.apply(view(ctx), { ...config, applyPatch: false });
 }

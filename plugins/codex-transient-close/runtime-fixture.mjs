@@ -7,11 +7,17 @@ import { longCodexRetryConfig } from '../../tools/pi-ai-fork/long-retry-policy.m
 const host = async id => import(resolveHost(`@deepseek-ai/${id}`));
 const { Context } = await host('cordis');
 const llm = await host('dsh-llm');
-const { default: Sessions } = await host('dsh-session');
+// DSH 0.3: the store left dsh-session for dsh-session-store (guide v0.2.3-alpha.3
+// session-store-package), Sessions are built through ctx.sessionData (in memory: no
+// persistence backend is mounted), projections inject sessionData, and tools dispatch
+// through a root registry. dsh-llm-retry is a module plugin (name/inject/apply).
+const { default: Sessions } = await host('dsh-session-store');
+const { default: SessionData } = await host('dsh-session-data-persisted');
 const { default: Projections } = await host('dsh-session-projection');
 const { default: Agents } = await host('dsh-agent');
 const { default: SystemPrompt } = await host('dsh-system-prompt');
 const { default: Tools, defineTool } = await host('dsh-tools');
+const nativeRegistry = await host('dsh-tool-registry-native');
 const { default: Loop } = await host('dsh-agent-loop');
 const retryPlugin = await host('dsh-llm-retry');
 
@@ -38,8 +44,9 @@ async function scenario(settings) {
   let scheduledDelay, holdWait = false;
   let pluginFiber, retryFiber, retryDisposal;
   try {
-    for (const service of [llm.default, Sessions, Projections, Agents, SystemPrompt, Tools]) await ctx.plugin(service);
-    await ctx.plugin(Loop, { agents: [], maxParallelToolCalls: 1 });
+    for (const service of [llm.default, Sessions, SessionData, Projections, Agents, SystemPrompt, Tools, nativeRegistry]) await ctx.plugin(service);
+    // 0.3 agent-loop rejects any `agents` key; Agents come only from ctx.agents.create.
+    await ctx.plugin(Loop, { maxParallelToolCalls: 1 });
     // Default cases keep five retries and a short test clock. Long-policy cases
     // retain the real policy/event delays; only this isolated Worker's timers
     // accelerate waits, except the pending long wait used to prove cancellation.

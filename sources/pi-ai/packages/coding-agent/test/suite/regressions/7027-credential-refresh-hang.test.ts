@@ -108,7 +108,6 @@ describe("issues #7027 and #7113 credential refresh hang", () => {
 			showError: vi.fn(),
 			showWarning,
 			maybeWarnAboutAnthropicSubscriptionAuth: vi.fn(),
-			checkDaxnutsEasterEgg: vi.fn(),
 			ui: { requestRender: vi.fn() },
 		};
 		await complete.call(context, dynamicModel.provider, "Stalled Login", "api_key", harness.getModel());
@@ -161,7 +160,6 @@ describe("post-login model discovery", () => {
 			showError: vi.fn(),
 			showWarning: vi.fn(),
 			maybeWarnAboutAnthropicSubscriptionAuth: vi.fn(),
-			checkDaxnutsEasterEgg: vi.fn(),
 			ui: { requestRender: vi.fn() },
 		};
 		await complete.call(context, "radius", "Radius", "oauth", unknownModel);
@@ -182,10 +180,10 @@ describe("post-login model discovery", () => {
 	}
 
 	it.each([
-		{ models: ["fast", "balanced"], selected: "balanced" },
+		{ models: ["fast", "deepseek-v4.1-flash"], selected: "deepseek-v4.1-flash" },
 		{ models: ["fast", "powerful"], selected: "fast" },
 	])("selects $selected from the refreshed catalog $models", async ({ models, selected }) => {
-		expect(defaultModelPerProvider.radius).toBe("balanced");
+		expect(defaultModelPerProvider.radius).toBe("deepseek-v4.1-flash");
 		const login = await startLogin();
 		await login.discover(models);
 		expect(login.setModel).toHaveBeenCalledWith(expect.objectContaining({ provider: "radius", id: selected }), {
@@ -204,7 +202,7 @@ describe("post-login model discovery", () => {
 	it("preserves a model selected during refresh", async () => {
 		const login = await startLogin();
 		login.currentModel.mockReturnValue(harness!.getModel());
-		await login.discover(["fast", "balanced"]);
+		await login.discover(["fast", "deepseek-v4.1-flash"]);
 		expect(login.setModel).not.toHaveBeenCalled();
 		expect(login.showError).not.toHaveBeenCalled();
 	});

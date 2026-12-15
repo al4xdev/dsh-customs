@@ -5,9 +5,10 @@ import { join } from 'node:path';
 import { resolveHost } from '../common.mjs';
 import { createDeletion } from './deletion.mjs';
 import { apply } from './index.mjs';
-const [{ Context }, { default: Backend }, sessions, { default: Registry }, { default: Gateway }] = await Promise.all([
+import { mountGateway, mountSessionStore, ownerPeer } from './sdk-fixture.mjs';
+// 0.3: JSONL persistence is a module plugin (no default export; guide v0.2.1-alpha.1/jsonl-persistence-plugin).
+const [{ Context }, Backend, sessions] = await Promise.all([
   import(resolveHost('@deepseek-ai/cordis')), import(resolveHost('@deepseek-ai/dsh-session-persistence-jsonl')), import(resolveHost('@deepseek-ai/dsh-session')),
-  import(resolveHost('@deepseek-ai/dsh-typert-registry')), import(resolveHost('@deepseek-ai/dsh-api-gateway')),
 ]);
 const marker = '/synthetic-private-marker/never-disclose';
 const command = { id: 'error-fixture', createdAt: 1, confirmation: 'delete-companion-chat' };
@@ -25,7 +26,7 @@ async function native(t) {
   const p = ctx.sessionPersistence;
   const handle = await p.create({ version: sessions.SESSION_FORMAT_VERSION, id: sessions.SessionId(command.id), cwd: directory, agentPreset: 'companion', createdAt: 1, isSeeded: false });
   await handle.flush(); await handle.close();
-  const source = { name: p.name, config: p.config, stat: p.stat.bind(p), resolveCurrentLog: p.resolveCurrentLog.bind(p),
+  const source = { name: p.name, config: p.config, stat: p.stat.bind(p), hasStoredJsonl: p.hasStoredJsonl.bind(p), resolveCurrentLog: p.resolveCurrentLog.bind(p),
     hasPendingSession: p.hasPendingSession.bind(p), acquireWriteLease: p.acquireWriteLease.bind(p) };
   return { ctx, p, source, trashRoot: join(directory, 'trash') };
 }
@@ -55,11 +56,11 @@ test('release failure after a real native archive stays uncertain and exposes no
 
 test('the real Gateway deletion error face never serializes private filesystem messages', async t => {
   const ctx = new Context(); t.after(() => ctx.fiber.dispose());
-  await ctx.plugin(Registry); await ctx.plugin(Gateway);
+  await mountGateway(ctx);
   ctx.provide('profileContext', { name: 'companion', dir: '/synthetic-companion' });
   ctx.provide('sessionPersistence', { name: 'session-persistence-jsonl', config: { root: marker },
     async stat() { throw new Error(`corrupt header: ${marker}`); }, resolveCurrentLog() {}, acquireWriteLease() {} });
-  await ctx.plugin(sessions.default);
+  await mountSessionStore(ctx);
   await apply(ctx);
-  await assert.rejects(ctx.typertGateway.invoke({ namespace: 'companion', method: 'deleteChat', args: { request: command }, signal: new AbortController().signal }), refusal('delete-unavailable'));
+  await assert.rejects(ctx.typertGateway.invoke({ namespace: 'companion', method: 'deleteChat', args: { request: command }, peer: ownerPeer(ctx), signal: new AbortController().signal }), refusal('delete-unavailable'));
 });

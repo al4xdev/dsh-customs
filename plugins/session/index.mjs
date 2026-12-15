@@ -4,7 +4,7 @@ import * as bridge from './bridge-client.mjs';
 import { preflightResume } from './resume-preflight.mjs';
 import { executeResume } from './resume-client.mjs';
 import { observeWriterOwnership } from './writer-observation.mjs';
-import { LIVE_SCHEMAS, parseLiveDescription, parseRequest, redact } from './contracts.mjs';
+import { LIVE_SCHEMAS, parseLiveDescription, parseRequest, redact, jsonlPersistenceRoot } from './contracts.mjs';
 import { SESSION_TOOL_DESCRIPTION, SESSION_TOOL_PARAMETERS } from './tool-contract.mjs';
 import { FILE_SCHEMAS, isFileRequest, parseFileRequest, parseFileDescription } from './file-contracts.mjs';
 const { scopeOf } = await import(resolveHost('@deepseek-ai/dsh-scope'));
@@ -27,11 +27,10 @@ export function apply(ctx, config = {}) {
     eventRecords: buildSessionEventRecords,
     // Public service configuration is the only trusted persistence root. The
     // observer refuses unsupported backends/relative roots; never guess a home.
-    writerObserver: (snapshots, signal) => observeWriterOwnership(snapshots, {
-      root: ctx.sessionPersistence.name === 'session-persistence-jsonl' ? ctx.sessionPersistence.config?.root : undefined,
-      backend: ctx.sessionPersistence.name === 'session-persistence-jsonl' ? 'jsonl' : undefined,
-      signal,
-    }),
+    writerObserver: (snapshots, signal) => {
+      const root = jsonlPersistenceRoot(ctx.sessionPersistence);
+      return observeWriterOwnership(snapshots, { root, backend: root ? 'jsonl' : undefined, signal });
+    },
   });
   ctx.effect(() => () => controller.clear());
   ctx.tools.register(defineTool({

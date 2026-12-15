@@ -40,9 +40,7 @@ controller's `maxProviderWaitMs` (default and maximum 24h). The agent therefore
 waits until the indicated reset instead of suspending at 60 minutes. A minimum
 above that ceiling suspends visibly (retrying earlier would not satisfy it). A
 malformed, zero or negative hint is not terminal: it is ignored (logged) and the
-local schedule applies. The Antigravity adapter supplies its reset as exactly
-such a typed fact (`ANTIGRAVITY_QUOTA_RESET` + hint, or `..._LIMIT` above its own
-`quotaResetRetry.maxWaitMs`); the controller remains the only wait/budget owner.
+local schedule applies. The controller remains the only wait/budget owner.
 
 ## Historical recovery conservation
 
@@ -303,20 +301,19 @@ activation, wakeup, pause/reschedule/rearm or model call is performed by renewal
   Suffixes, embedded instructions and near-matches stay opaque.
 - `SERVER`, `TRANSPORT`, `TIMEOUT`, `RATE_LIMIT` and the first `EMPTY_RESPONSE`
   enter the same contextual budget; there is no prerequisite blind retry.
-- `INVALID_REQUEST`: only an exact own Antigravity malformed-function-call marker
-  proves the narrow correctable case. Generic invalid request is not eligible.
+- `INVALID_REQUEST` is not eligible; its one narrow exception belongs to the inert
+  route described below.
 - Auth, billing denial, context overflow, cancellation, known policy blocks and
-  other permanent 4xx facts do not receive a generic bypass. Typed408/429 and
-  reviewed AGY reset conditions use the same scheduler. Valid provider minima are
-  honored up to the 24h provider-wait ceiling; above it they suspend explicitly,
-  never start another engine or pretend that a shorter delay meets the minimum.
-  Malformed minima are ignored (local schedule), not terminal.
-- Remaining provider-specific branches (pre-existing, kept as adapter-typed
-  facts): exact Antigravity message signatures select `phase`/the malformed
-  function-call class, and `ANTIGRAVITY_QUOTA_RESET` is accepted only from the
-  `google-antigravity` route with its registered opt-in. The new unbounded
-  count, warning cadence, provider-minimum wait and refusal logging never branch
-  on a provider name.
+  other permanent 4xx facts do not receive a generic bypass. Typed408/429 use the
+  same scheduler. Valid provider minima are honored up to the 24h provider-wait
+  ceiling; above it they suspend explicitly, never start another engine or
+  pretend that a shorter delay meets the minimum. Malformed minima are ignored
+  (local schedule), not terminal.
+- The immutable owner7/controller6 sources still classify `google-antigravity`
+  facts (its malformed-function-call marker and `ANTIGRAVITY_QUOTA_RESET`). That
+  route was removed from dsh-customs on 2026-12-15, so the branch is inert; it
+  stays until a new reviewed build. The unbounded count, warning cadence,
+  provider-minimum wait and refusal logging never branch on a provider name.
 
 The observation/audit selects code, fixed summary, validated status/hint, known
 own phase, configured public provider/model family, output cap and nonnegative

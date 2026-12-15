@@ -62,14 +62,17 @@ async function capture() {
   const rootConfig = join(dir, 'cordis.yml');
   writeFileSync(rootConfig, '# prompt-audit: empty profile root, as dsh writes it before boot.\n[]\n');
   const profile = boot.loadProfileDirectory(BIN, dir, args.anchor);
-  const overlays = [
+  // DSH 0.3 reads overlays only from files (ProfileContext.overlayPaths), so the audit's
+  // own rows are written to the sandbox and passed first, ahead of any --patch file.
+  const auditOverlay = join(temp, 'prompt-audit-overlay.yml');
+  writeFileSync(auditOverlay, JSON.stringify([
     ...SURFACE_ROWS.map(id => ({ id, disabled: true })),
     { id: 'session-persistence-jsonl', config: { root: join(temp, 'sessions'), compression: 'none' } },
-    ...args.patch.flatMap(file => boot.loadOverlayPatches(BIN, resolve(file))),
-  ];
+  ]) + '\n');
   const origin = {
     name: args.profile, dir, patchPath: join(dir, 'cordis.patch.yml'), installAnchor: args.anchor,
-    cwd: process.cwd(), home, startedBundles: profile.layers.map(layer => layer.packageName), overlays, telemetryDisabledEnv: '1',
+    cwd: process.cwd(), home, startedBundles: profile.layers.map(layer => layer.packageName),
+    overlayPaths: [auditOverlay, ...args.patch.map(file => resolve(file))], telemetryDisabledEnv: '1',
   };
   const resolution = await boot.createRuntimeResolution({ installAnchor: args.anchor, profile, home });
   const ctx = await boot.boot(BIN, rootConfig, boot.readProfilePatches(BIN, origin, profile), async host => {

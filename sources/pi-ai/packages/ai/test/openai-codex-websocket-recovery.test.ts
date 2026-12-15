@@ -34,6 +34,8 @@ const zeroUsage = {
 	totalTokens: 0,
 	cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
 };
+// A completed response without usage is still priced locally, which marks the zero total as computed.
+const completedZeroUsage = { ...zeroUsage, cost: { ...zeroUsage.cost, totalFromProvider: false } };
 const metadata = [
 	{ type: "codex.rate_limits", rate_limits: { allowed: true } },
 	{ type: "response.created", response: { id: "abandoned-response" } },
@@ -195,7 +197,7 @@ describe("Codex raw websocket replay safety", () => {
 			const { result, events } = await collect(stream(model, context, options));
 			expect(result.stopReason).toBe("stop");
 			expect(result.responseId).toBeUndefined();
-			expect(result.usage).toEqual(zeroUsage);
+			expect(result.usage).toEqual(completedZeroUsage);
 			expect(events.filter((event) => event.type === "start")).toHaveLength(1);
 			expect(fetchMock).toHaveBeenCalledTimes(1);
 		},
@@ -413,7 +415,7 @@ describe("Codex raw websocket replay safety", () => {
 		const { result, events } = await collect(stream(model, context, options));
 		expect(result.stopReason).toBe("stop");
 		expect(result.responseId).toBeUndefined();
-		expect(result.usage).toEqual(zeroUsage);
+		expect(result.usage).toEqual(completedZeroUsage);
 		expect(sentBodies).toHaveLength(2);
 		expect(sentBodies[1]).toEqual(sentBodies[0]);
 		expect(events.filter((event) => event.type === "start")).toHaveLength(1);

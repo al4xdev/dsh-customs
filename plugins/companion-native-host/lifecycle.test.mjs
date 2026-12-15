@@ -20,12 +20,12 @@ test('actual SDK public Loader unrelated config change suspends then restores fr
     const entry = [...f.app.loader.entries()].find(e => e.options.id === 'own-default-model-fixture');
     await f.app.loader.update(entry.id, { config: { fixtureModel: true, defaultModel: 'OWN-second-no-provider' } });
     assert.equal(assembly.status().available, false);
-    assert.equal(oldSource.ownsSession(agent.id, f.app.connection.operator), false);
+    assert.equal(oldSource.ownsSession(agent.id, f.app.connection.browserPeer), false);
     await f.app.loader.await(); await assembly.settled();
     assert.equal(assembly.status().phase, 'ready'); assert.equal(value(await status(f)).available, true);
     const fresh = value(await read(f, agent));
     assert.notEqual(fresh.sourceId, old.sourceId); assert.notEqual(fresh.incarnation, old.incarnation);
-    assert.equal(fresh.sessionId, agent.id); assert.equal(oldSource.ownsSession(agent.id, f.app.connection.operator), false);
+    assert.equal(fresh.sessionId, agent.id); assert.equal(oldSource.ownsSession(agent.id, f.app.connection.browserPeer), false);
     assert.deepEqual(value(await f.rpc('nativeGoals/catalog', { sessionIds: [agent.id] })).activities.map(a => a.sessionId), [agent.id]);
     assert.equal(value(await f.rpc('ownOrdinary/read')).operator, true); assert.equal(f.modelCalls, 0);
   } finally { await f.close(); }
@@ -45,7 +45,7 @@ test('real SDK default-model saveSelection through real ConfigEditor preserves n
     await f.app.loader.await(); await assembly.settled();
     assert.equal(assembly.status().phase, 'ready');
     assert.equal(f.app.get('agentDefaultModel').currentSelection().model, 'own-second');
-    assert.equal(oldSource.ownsSession(agent.id, f.app.connection.operator), false);
+    assert.equal(oldSource.ownsSession(agent.id, f.app.connection.browserPeer), false);
     const fresh = value(await read(f, agent)); assert.notEqual(fresh.sourceId, old.sourceId); assert.notEqual(fresh.incarnation, old.incarnation);
     assert.notEqual(fresh.permit, old.permit); assert.ok(fresh.permit);
     const stale = await f.rpc('nativeGoals/control', control(old, 'pause')); assert.equal(stale.ok, false); assert.equal(stale.error.code, 'nativeGoals/stale-control');
@@ -71,7 +71,7 @@ test('in-profile host survives real ConfigEditor saves that respell its own row 
     // A reconcile did reach the host (the selection itself did not change).
     assert.ok(observed.generation > initial.generation);
     assert.equal(observed.phase, 'ready'); assert.equal(observed.available, true); assert.equal(observed.instanceId, initial.instanceId);
-    assert.equal(oldSource.ownsSession(agent.id, f.app.connection.operator), false);
+    assert.equal(oldSource.ownsSession(agent.id, f.app.connection.browserPeer), false);
     const fresh = value(await read(f, agent)); assert.notEqual(fresh.sourceId, old.sourceId); assert.equal(fresh.sessionId, agent.id);
     await defaults.saveSelection({ provider: 'own-never-provider', model: 'own-second', reasoningEffort: 'high' });
     await f.reload(); // the HMR watcher's follow-up over the bytes ConfigEditor just wrote
@@ -99,7 +99,7 @@ test('in-profile host: raw path spelling recovers, a different owner module stay
     await f.app.loader.await(); await assembly.settled();
     let observed = value(await status(f));
     assert.equal(observed.phase, 'stale'); assert.equal(observed.requiresRecreate, true); assert.equal(observed.instanceId, initial.instanceId);
-    assert.equal(source.ownsSession(agent.id, f.app.connection.operator), false);
+    assert.equal(source.ownsSession(agent.id, f.app.connection.browserPeer), false);
     assert.notEqual((await read(f, agent)).ok, true);
     const stale = await f.rpc('nativeGoals/read', { sessionId: before.sessionId, generation: 1 }); assert.notEqual(stale.ok, true);
     // Restoring the original spelling must not silently re-arm the latched assembly.
@@ -117,7 +117,7 @@ test('actual SDK current preset replacement cannot heal even when old retained m
     await entry.update({ config: { ...f.definition, description: 'OWN replacement generation' } });
     await f.app.loader.await(); await assembly.settled();
     assert.equal(assembly.status().phase, 'stale'); assert.equal(value(await status(f)).requiresRecreate, true);
-    assert.notEqual((await read(f, agent)).ok, true); assert.equal(oldSource.ownsSession(agent.id, f.app.connection.operator), false);
+    assert.notEqual((await read(f, agent)).ok, true); assert.equal(oldSource.ownsSession(agent.id, f.app.connection.browserPeer), false);
     assert.equal(value(await f.rpc('ownOrdinary/read')).operator, true); assert.equal(f.modelCalls, 0);
   } finally { await f.close(); }
 });
@@ -127,12 +127,16 @@ test('availability is ordinary operator-only unary RPC, independent of absent ag
   try {
     const assembly = await f.mount(); assert.equal(value(await status(f)).phase, 'pending');
     assert.equal((await f.rpc('companionHost/status', undefined, { args: {}, authenticated: false })).status, 401);
-    const { OperatorPeer } = await sdk('dsh-client-connection');
-    await assert.rejects(f.app.get('typertGateway').invoke({ namespace: 'companionHost', method: 'status', args: {}, peer: new OperatorPeer(f.app) }), e => e.code === 'companionHost/operator-required');
+    // 0.3: no Connection operator. The Gateway refuses a non-owner Peer in its remote-access layer and a disposed
+    // owner Peer outright, both before the Service runs (dsh-api-remote-access/src/index.ts, dsh-api-gateway/src/index.ts assertPeerLive).
+    const { Peer } = await sdk('dsh-client-connection');
+    await assert.rejects(f.app.get('typertGateway').invoke({ namespace: 'companionHost', method: 'status', args: {}, peer: new Peer(f.app, { principal: { kind: 'own-foreign-viewer' } }) }), e => e.code === 'remote-access/denied');
+    const stalePeer = new Peer(f.app, { principal: { kind: 'owner' } }); await stalePeer.dispose();
+    await assert.rejects(f.app.get('typertGateway').invoke({ namespace: 'companionHost', method: 'status', args: {}, peer: stalePeer }), e => e.code === 'gateway/peer-disposed');
     await f.commitReady(); assert.equal(value(await status(f)).available, true);
     f.app.get('profileContext').name = 'foreign';
     assert.equal(value(await status(f)).available, false);
-    assert.equal(assembly.status().available, false); assert.equal(f.app.agents.roots().length, 0);
+    assert.equal(assembly.status().available, false); assert.equal(f.app.agents.list().length, 0);
   } finally { await f.close(); }
 });
 
@@ -159,7 +163,7 @@ test('actual public required-entry audit refuses reconciliation even with unchan
     await f.app.loader.create({ id: 'webserver', name: fileURLToPath(new URL('./test-fixture.mjs', import.meta.url)), inject: ['ownNeverProvided'], config: { fixtureModel: true } });
     await f.app.loader.await(); await assembly.settled();
     assert.equal(assembly.status().phase, 'stale'); assert.equal(assembly.status().reason, 'loader-reconciliation-unproven');
-    assert.equal(old.ownsSession(agent.id, f.app.connection.operator), false); assert.notEqual((await read(f, agent)).ok, true);
+    assert.equal(old.ownsSession(agent.id, f.app.connection.browserPeer), false); assert.notEqual((await read(f, agent)).ok, true);
     assert.equal(value(await status(f)).requiresRecreate, true); assert.equal(f.modelCalls, 0);
   } finally { await f.close(); }
 });
@@ -171,7 +175,7 @@ test('actual public owner raw config drift cannot hide behind the unchanged fact
     // Raw public row mutation models an update hook retaining a stale factory alias.
     entry.options.config = { ...entry.options.config, push: { enabled: true, serviceAccountFile: '/OWN/changed-path' } };
     f.app.emit('loader/config-update'); await assembly.settled();
-    assert.equal(assembly.status().phase, 'stale'); assert.equal(old.ownsSession(agent.id, f.app.connection.operator), false);
+    assert.equal(assembly.status().phase, 'stale'); assert.equal(old.ownsSession(agent.id, f.app.connection.browserPeer), false);
     assert.equal(value(await status(f)).requiresRecreate, true); assert.equal(f.pushStoreExists(), false);
   } finally { await f.close(); }
 });
@@ -193,7 +197,7 @@ test('public instanceId is stable across unary reads, reconciliation and stale c
     f.app.get('profileContext').name = 'companion';
     const next = await f.mount(), recreated = value(await status(f));
     assert.equal(next.status().available, true); assert.equal(recreated.generation, 0); assert.notEqual(recreated.instanceId, initial.instanceId);
-    assert.equal(value(await status(f)).instanceId, recreated.instanceId); assert.equal(f.app.agents.roots().length, 0); assert.equal(f.modelCalls, 0);
+    assert.equal(value(await status(f)).instanceId, recreated.instanceId); assert.equal(f.app.agents.list().length, 0); assert.equal(f.modelCalls, 0);
   } finally { await f.close(); }
 });
 test('disabled assemblies mint independent stable diagnostic nonces without reading context', async () => {

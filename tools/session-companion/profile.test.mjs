@@ -22,7 +22,8 @@ test('companion declares one workspace preset with native files and always-asked
     '@deepseek-ai/dsh-tool-fs', '@deepseek-ai/dsh-agent-instructions', '/tmp/repo/plugins/list/index.mjs', '@deepseek-ai/dsh-tool-bash'
   ]);
   assert.equal(preset.config.plugins.some(row => row.id === 'persona' || row.name === '@deepseek-ai/dsh-persona'), false);
-  assert.deepEqual(preset.config.plugins.find(row => row.id === 'agent-instructions').config, { maxBytes: 65536, dshHome: join(homedir(), '.dsh/Companion') });
+  // 0.3 has no `dshHome`: the instructions come from the companion workspace's project AGENTS.md.
+  assert.deepEqual(preset.config.plugins.find(row => row.id === 'agent-instructions').config, { maxBytes: 65536 });
   assert.equal(preset.config.plugins.find(row => row.id === 'companion-session').config.profile, 'companion');
   assert.equal(preset.config.plugins.find(row => row.id === 'companion-workspace').config.profile, 'companion');
   assert.deepEqual(preset.config.plugins.find(row => row.id === 'companion-bash').config, { enableRunInBackground: false, promoteOnTimeout: false });
@@ -35,9 +36,14 @@ test('companion declares one workspace preset with native files and always-asked
   assert.deepEqual(patch.find(row => row.id === 'session-controller'), { id: 'session-controller', disabled: true });
   assert.deepEqual(patch.flatMap(row => row.insert ?? []).find(row => row.id === 'companion-session-controller'), { id: 'companion-session-controller', name: '/tmp/repo/plugins/companion-workspace/session-controller.mjs' });
   for (const id of ['tool-fs', 'tool-bash']) assert.equal(patch.find(row => row.id === id).disabled, true);
-  for (const id of ['standard', 'minimal', 'ptc', 'cordis']) assert.equal(patch.find(row => row.id === `preset-${id}`).disabled, true);
+  // 0.3 dsh-web-app also declares preset-chat; every bundle preset must be off in companion.
+  for (const id of ['standard', 'minimal', 'ptc', 'cordis', 'chat']) assert.equal(patch.find(row => row.id === `preset-${id}`).disabled, true);
+  // 0.3 tool-fs adds apply_patch with edit; the workspace guard does not cover it, so companion keeps it off.
+  assert.deepEqual(preset.config.plugins.find(row => row.id === 'companion-files').config, { applyPatch: false });
   assert.equal(patch.find(row => row.id === 'approval').config.policy, 'ask');
   assert.equal(patch.find(row => row.id === 'web-runtime').config.printUrl, false);
+  // Trusted hosts come from --trusted-host via webStartup; the 0.2 web-runtime key is gone in 0.3.
+  assert.equal(Object.hasOwn(patch.find(row => row.id === 'web-runtime').config, 'trustedHosts'), false);
   assert.equal(JSON.parse(files['package.json']).dsh.profile.bundles.length, 2);
 });
 
@@ -106,7 +112,7 @@ test('guarded native transport is opt-in and preserves every existing profile ro
     config: { host: '127.0.0.1', port: 3081, compression: 'gzip', compressionLevel: 1, compressionThresholdBytes: 1024 }
   });
   assert.deepEqual(guarded.find(row => row.id === 'connection'), {
-    id: 'connection', inject: ['webRuntime'],
+    id: 'connection', inject: ['webStartup'],
     config: { trustedHosts: ['dsh.tail37b3d7.ts.net:8443'] }
   });
 });
@@ -127,4 +133,28 @@ test('guarded transport refuses truthy coercions before generating a profile', (
   for (const guardedTransport of ['false', 'true', 1, null, []]) {
     assert.throws(() => profileFiles('/tmp/repo', { guardedTransport }), TypeError);
   }
+});
+
+test('actual SDK bundles: every companion row patch lands, and only the companion preset stays enabled', async () => {
+  const { resolveHost } = await import('../../plugins/common.mjs');
+  const { DSH_CLI_ANCHOR } = await import('../../plugins/session/host-paths.mjs');
+  const { mkdir, mkdtemp, writeFile } = await import('node:fs/promises');
+  const boot = await import(resolveHost('@deepseek-ai/dsh-app-boot'));
+  await mkdir('.dumps/session-tests', { recursive: true });
+  const home = await mkdtemp(join(process.cwd(), '.dumps/session-tests/profile-compose-'));
+  const dir = join(home, 'profiles', 'companion');
+  await mkdir(dir, { recursive: true });
+  const files = profileFiles('/tmp/repo');
+  for (const [name, content] of Object.entries(files)) await writeFile(join(dir, name), content);
+  const profile = boot.loadProfileDirectory('companion-compose-test', dir, DSH_CLI_ANCHOR);
+  const origin = { name: 'companion', dir, patchPath: join(dir, 'cordis.patch.yml'), installAnchor: DSH_CLI_ANCHOR, cwd: home, home,
+    startedBundles: profile.layers.map(layer => layer.packageName), overlayPaths: [] };
+  const entries = boot.composeEntries(boot.readProfilePatches('companion-compose-test', origin, profile));
+  // A bundle row renamed by an SDK update would silently skip its patch.
+  const ids = new Set(entries.map(entry => entry.id));
+  const patched = YAML.parse(files['cordis.patch.yml']).filter(row => !row.insert).map(row => row.id);
+  assert.deepEqual(patched.filter(id => !ids.has(id)), []);
+  // A new bundle preset (0.3 added `chat`) must not become a second, unguarded Companion preset.
+  const presets = entries.filter(entry => entry.name === '@deepseek-ai/dsh-agent-preset' || /^preset-/.test(entry.id));
+  assert.deepEqual(presets.filter(entry => !entry.disabled).map(entry => entry.id), ['preset-companion']);
 });

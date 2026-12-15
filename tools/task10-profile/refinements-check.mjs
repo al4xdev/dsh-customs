@@ -227,12 +227,19 @@ try {
 const { Context } = await import(resolveHost('@deepseek-ai/cordis'));
 const { ToolRuntime } = await import(resolveHost('@deepseek-ai/dsh-tools'));
 const { CommandRuntime } = await import(resolveHost('@deepseek-ai/dsh-commands'));
+const NativeToolRegistry = await import(resolveHost('@deepseek-ai/dsh-tool-registry-native'));
+// DSH 0.3: tool calls go through a root registry and execute as model batches with raw JSON
+// arguments; projection registration yields the handle that reads the unit.
+const runTool = async (runtime, { name, args, signal, agent, callId }) => (await runtime.execute({
+  calls: [{ type: 'tool-call', id: callId, name, arguments: JSON.stringify(args) }], signal, agent })).results[0].result;
+const projections = { register() { return Promise.resolve({ stateOf() { return { ids: [] }; } }); } };
 const nativeWorkspace = mkdtempSync(join(scratch, 'task10-native-refinements-'));
 const deniedWorkspace = mkdtempSync(join(scratch, 'task10-native-readonly-'));
 const ctx = new Context();
 const promptSections = [];
 ctx.provide('systemPrompt', { tools() {}, section(value) { promptSections.push(value); }, getSectionOrder() { return 0; } });
 const tools = new ToolRuntime(ctx);
+await ctx.plugin(NativeToolRegistry);
 const commands = new CommandRuntime(ctx);
 let flushes = 0, calls = 0, sends = 0;
 const modeEvents = [], live = new Map();
@@ -246,7 +253,7 @@ let policy = { mode: 'workspace-write', workspaceRoot: nativeWorkspace };
 // Record and fail any legacy native-mode call, including errors swallowed by the command boundary.
 const nativeModeCall = (...args) => { modeEvents.push(args); throw new Error('Managed artifacts must never use native Plan mode'); };
 ctx.provide('planMode', { commit: nativeModeCall, set: nativeModeCall });
-ctx.provide('sessionProjections', { register() {}, stateOf() { return { ids: [] }; } });
+ctx.provide('sessionProjections', projections);
 ctx.provide('sessionPersistence', { async flush() { flushes++; } });
 ctx.provide('agents', { get(id) { return live.get(id); } });
 ctx.provide('sandboxPolicy', { resolve() { return policy; } });
@@ -257,7 +264,7 @@ assert.ok(!/native (?:Plan )?mode (?:is )?active/i.test(promptSections[0].text()
 const signal = new AbortController().signal;
 async function tool(name, args, success = true, target = agent, callId = `native-call-${++calls}`) {
   const beforePolicy = structuredClone(policy);
-  const result = await tools.execute({ name, arguments: args, signal, agent: target, callId });
+  const result = await runTool(tools, { name, args, signal, agent: target, callId });
   assert.deepEqual(modeEvents, []);
   assert.deepEqual(policy, beforePolicy, 'artifact tools must not change sandbox permissions');
   assert.ok(!target.session.events.some(event => event.type === 'plan/mode'));
@@ -379,9 +386,10 @@ try {
   const restartCtx = new Context();
   restartCtx.provide('systemPrompt', { tools() {}, section() {}, getSectionOrder() { return 0; } });
   const restartTools = new ToolRuntime(restartCtx);
+  await restartCtx.plugin(NativeToolRegistry);
   const restartCommands = new CommandRuntime(restartCtx);
   // Deliberately no planMode service: the custom artifact plugin has zero dependency on it.
-  restartCtx.provide('sessionProjections', { register() {}, stateOf() { return { ids: [] }; } });
+  restartCtx.provide('sessionProjections', projections);
   restartCtx.provide('sessionPersistence', { async flush() { flushes++; } });
   restartCtx.provide('agents', { get(id) { return live.get(id); } });
   restartCtx.provide('sandboxPolicy', { resolve() { return policy; } });
@@ -393,7 +401,7 @@ try {
     const resumedStatus = JSON.parse(resumed.result.text);
     assert.equal(resumedStatus.autonomous_approval, false, 'project off overrides even a new plugin default on');
     assert.equal(resumedStatus.source, 'project-config');
-    const resumedStage = await restartTools.execute({ name: 'plan_stage', arguments: { title: 'Reloaded project preference', plan: source, category: 'tasks' }, signal, agent, callId: 'restart-stage' });
+    const resumedStage = await runTool(restartTools, { name: 'plan_stage', args: { title: 'Reloaded project preference', plan: source, category: 'tasks' }, signal, agent, callId: 'restart-stage' });
     assert.equal(resumedStage.isError, false, JSON.stringify(resumedStage));
     assert.equal(resumedStage.concludesTurn, true);
     assert.equal(JSON.parse(resumedStage.value).waiting_for_owner, true);

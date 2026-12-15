@@ -1,22 +1,61 @@
 {
   "kind": "verified-source-snapshot-not-a-git-checkout",
-  "createdAt": "2026-10-13T20:35:22.970Z",
-  "source": "/home/alex/git/my/dsh-customs/.dumps/pi-ai-fork/ws-review",
-  "canonical": "/home/alex/git/my/dsh-customs/sources/pi-ai",
-  "treeDigest": "3ea9487c1c502172b2f6b421ecae2556d8344854964dd0498733c272cd83e432",
-  "sourceDigest": "e228f62a3176b980617656e94795518b467b32512da4f6044bea2c066fb6ae48",
-  "entries": 2154,
-  "codexSourceHash": "206545bfd51ee0284248e00b39fa5736e212d6b4ff8394bbf27013d1353c089b",
-  "historicalSourceCommit": "f5a24c96d72732ba63aeca9a02295c320db04c2d",
+  "createdAt": "2026-12-14T15:53:43.025Z",
+  "upstream": {
+    "repository": "https://github.com/earendil-works/pi.git",
+    "tag": "v1.10.0",
+    "package": "@earendil-works/pi-ai",
+    "version": "1.10.0"
+  },
+  "historicalSourceCommit": "23b38e60d3506a7fefc2b31db65e680f4d7a8350",
   "currentGitHead": null,
+  "sourceDigest": "dc7319450eac207bc10aa7bae18d45b10f48cacc67feaa9e460c666b602b6183",
+  "entries": 3820,
+  "codexSourceHash": "3e49b1f0799993679b9e5d95d749bce586f164d467b18dfe08416a211c50f3ad",
   "omitted": [
     ".git",
     "node_modules",
-    ".dumps"
+    "dist",
+    "apps",
+    "packages/ai/src/providers/data"
   ],
-  "reason": "Original Git parent absent; owned remote currently unavailable. No fabricated Git metadata.",
+  "reason": "Upstream tree at historicalSourceCommit without its desktop apps (apps/, not part of the published packages) and without generated outputs; the model catalog comes from the published pi-ai donor at build time. forkChanges lists every file that differs from upstream.",
+  "forkChanges": [
+    {
+      "path": "packages/ai/README.md",
+      "upstreamSha256": "9d73ec6d31ef18acd98865b7deac67b6cfa0b12bd5f3d767220a285d7369b7b6",
+      "sha256": "444707bb3f0468d16d032419c9b6672e6ced33cd8f08c3304d515ec830408aae"
+    },
+    {
+      "path": "packages/ai/src/api/openai-codex-responses.ts",
+      "upstreamSha256": "a5574246a1c9cfd7eee9615286cb33edf84641e1162e34fcd6c6772464007509",
+      "sha256": "3e49b1f0799993679b9e5d95d749bce586f164d467b18dfe08416a211c50f3ad"
+    },
+    {
+      "path": "packages/ai/test/openai-codex-reasoning-default.test.ts",
+      "upstreamSha256": null,
+      "sha256": "bb07f55c34eea23f7edd4a593f820523c748da9e32d6ddbecf931b0f3e5c2980"
+    },
+    {
+      "path": "packages/ai/test/openai-codex-stream.test.ts",
+      "upstreamSha256": "cd8a382e23197b5b0baaeddc1950ccb3c675ac72d5f73ce0160d14d64f01eb5f",
+      "sha256": "ba4355182d298a00bacaed7490bc56ebbd86a1c89e199681863b2d1901f134d7"
+    },
+    {
+      "path": "packages/ai/test/openai-codex-websocket-recovery.test.ts",
+      "upstreamSha256": null,
+      "sha256": "fd825cd7e68213709d36d6829e55dd0d718339091545fc3fc5164cd51c4a9591"
+    },
+    {
+      "path": "packages/coding-agent/src/core/client-identity.ts",
+      "upstreamSha256": "315101647ee2e7ceeba40657d5089c605f60cfbf7b602d0b3c7e309341b0a950",
+      "sha256": "6c467182894260a3abc8334f376b3093a267b7dc0855ec5303845c8da4776c3b",
+      "reason": "OAuth client id/secret redacted: pi's own Google AI Ultra client (forks must register their own); coding-agent is not built by dsh-customs"
+    }
+  ],
   "downstreamOverlaySources": [
     "tools/pi-ai-fork/codex-failure-categories.mjs",
+    "tools/pi-ai-fork/generalized-failure-categories.mjs",
     "tools/pi-ai-fork/provider-failure.ts"
   ]
 }

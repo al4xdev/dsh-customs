@@ -1,4 +1,5 @@
 import { sdk } from './sdk.mjs';
+import { rootOf } from './root.mjs';
 const [{ symbols }, PiAi, { isVolatile }] = await Promise.all([sdk('cordis'), sdk('dsh-llm-pi-ai'), sdk('cosmokit')]);
 const ACTIVE = 2; // Public Cordis FiberState.ACTIVE (a TypeScript const enum).
 const original = service => service?.[symbols.original] ?? service;
@@ -52,7 +53,7 @@ async function boundedBody(response, signal, check) {
 export function createBoundLocalDiscovery(ctx, { ownerEntry, expectedOwnerId, trustedBaseURL, fetchImpl = globalThis.fetch, timeoutMs = 1500, serverAuthMode } = {}) {
   const url = approvedURL(trustedBaseURL);
   if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 5000 || typeof fetchImpl !== 'function' || serverAuthMode !== undefined && serverAuthMode !== 'direct-llama-no-auth') throw unavailable('local-binding-unsupported');
-  const root = ctx.root, profile = ctx.get('profileContext'), directory = profile?.dir;
+  const root = rootOf(ctx), profile = ctx.get('profileContext'), directory = profile?.dir;
   const loader = ctx.get('loader'), llm = ctx.get('llm');
   const owner = ownerEntry?.fiber, config = owner?.config, reference = config?.providers;
   if (profile?.name !== 'companion' || typeof directory !== 'string' || !directory.startsWith('/') || !loader || !llm ||
@@ -67,9 +68,9 @@ export function createBoundLocalDiscovery(ctx, { ownerEntry, expectedOwnerId, tr
   const current = () => {
     if (failure) throw unavailable(failure);
     try {
-      if (ctx.root !== root || ctx.fiber !== observerFiber || root.fiber !== rootFiber || observerFiber.uid === null || rootFiber.uid === null || owner.uid === null || observerFiber.uid !== observerUid || rootFiber.uid !== rootUid || owner.uid !== ownerUid || ctx.fiber.state !== ACTIVE || root.fiber.state !== ACTIVE || ctx.get('profileContext') !== profile || root.get('profileContext') !== profile || profile.name !== 'companion' || profile.dir !== directory ||
+      if (rootOf(ctx) !== root || ctx.fiber !== observerFiber || root.fiber !== rootFiber || observerFiber.uid === null || rootFiber.uid === null || owner.uid === null || observerFiber.uid !== observerUid || rootFiber.uid !== rootUid || owner.uid !== ownerUid || ctx.fiber.state !== ACTIVE || root.fiber.state !== ACTIVE || ctx.get('profileContext') !== profile || root.get('profileContext') !== profile || profile.name !== 'companion' || profile.dir !== directory ||
           ['loader', 'llm'].some(key => original(ctx.get(key)) !== source[key] || original(root.get(key)) !== source[key]) ||
-          loader.resolve(expectedOwnerId) !== ownerEntry || ownerEntry.disabled || ownerEntry.fiber !== owner || owner.state !== ACTIVE || owner.ctx.root !== root || owner.runtime?.callback !== PiAi.apply ||
+          loader.resolve(expectedOwnerId) !== ownerEntry || ownerEntry.disabled || ownerEntry.fiber !== owner || owner.state !== ACTIVE || rootOf(owner.ctx) !== root || owner.runtime?.callback !== PiAi.apply ||
           owner.config !== config || config.providers !== reference || reference.get() !== raw || !Object.isFrozen(raw)) failSource('local-source-changed');
       const route = raw?.[PROVIDER];
       if (!route || route.baseURL !== trustedBaseURL || route.api !== API) failSource('local-endpoint-refused');

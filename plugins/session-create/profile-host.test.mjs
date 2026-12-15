@@ -24,14 +24,17 @@ async function fixture() {
       effects.create++;
       const events = new Map();
       const agentCtx = { on(name, listener) { const list = events.get(name) ?? []; list.push(listener); events.set(name, list); return () => events.set(name, list.filter(item => item !== listener)); }, tools: { guard: () => () => {} }, get: name => name === 'goals' ? { get: () => null } : undefined };
-      const agent = { id: options.sessionId, ctx: agentCtx, options: options.agentOptions, status: 'idle', session: { header: { id: options.sessionId, ...options.meta } }, send(message) { effects.send++; ctx.lastMessage = message; if (ctx.throwAfterSend) throw new Error('after-admission'); } };
+      // The DSH 0.3 inbox host state, read through the Session's data view.
+      const inbox = { queues: { 'next-turn': [], 'next-step': [] }, claim: { pending: ctx.pendingClaim ? [{ id: 'claimed' }] : [], interrupted: [] } };
+      const readonlyView = () => ({ getState: key => key === 'inbox' ? { value: inbox, meta: { error: false } } : undefined });
+      const agent = { id: options.sessionId, ctx: agentCtx, options: options.agentOptions, status: 'idle', session: { header: { id: options.sessionId, ...options.meta }, readonlyView }, send(message) { effects.send++; ctx.lastMessage = message; if (ctx.throwAfterSend) throw new Error('after-admission'); } };
       await options.setup(agentCtx, agent);
       if (ctx.startupRequest) for (const listener of events.get('agent/request') ?? []) await listener();
       live.set(agent.id, agent);
       return { agent, async dispose() { effects.dispose++; live.delete(agent.id); } };
     } },
     sessions: { flush: async () => true }, sessionPersistence: { stat: async () => null },
-    sessionProjections: { stateOf: () => ({ queue: [] }) },
+    sessionProjections: { getProjections: () => ({ values: {} }) },
     agentDefaultModel: { currentSelection: () => model },
     agentPresets: { resolve: async () => ({ id: 'standard' }), readDocument: async () => ({ content: 'synthetic-standard' }), mount: async c => { mounted.set(c, 'standard'); }, composedPreset: c => mounted.get(c) },
     permissionPresets: { defaultPreset: 'full', resolve: () => ({ sandbox: 'danger-full-access', approval: 'never' }) },
@@ -97,6 +100,12 @@ test('startup model request is fenced even in an empty session', async t => {
   const f = await fixture(); t.after(() => f.host.close()); f.ctx.startupRequest = true;
   const { preparation } = await f.prepare(); const result = await f.create(preparation);
   assert.equal(result.ok, false); assert.equal(result.receipt.state, 'unknown'); assert.equal(f.effects.send, 0);
+});
+test('a claim left in the 0.3 inbox state leaves the new session unproven', async t => {
+  const f = await fixture(); t.after(() => f.host.close()); f.ctx.pendingClaim = true;
+  const { preparation } = await f.prepare(); const result = await f.create(preparation);
+  assert.equal(result.ok, false); assert.equal(f.effects.send, 0);
+  assert.match(JSON.stringify(result.receipt), /startup_state_unproven/);
 });
 test('new project fails closed without exclusive registry ownership seam', async t => {
   const f = await fixture(); t.after(() => f.host.close()); const cwd = join(f.root, 'projects', 'New');

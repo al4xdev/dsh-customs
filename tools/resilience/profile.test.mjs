@@ -41,22 +41,7 @@ ${permissions}# auth wrapper baseline
 ${normal}# keep native disabled
 - id: llm-retry
   disabled: true
-# owned legacy engine
-- insert:
-    - id: antigravity-quota-retry
-      name: ${modulePath('antigravity-quota-retry/index.mjs')}
-      config:
-        maxQuotaWaitMs: 86400000
-# preserve AGY OAuth/web/quota options
-- id: llm-pi-ai-antigravity
-  config:
-    webSearch: true # keep this comment
-    searchModel: gemini-3.8-flash-low
-    quotaResetRetry:
-      enabled: true
-      maxWaitMs: 86400000
-    retryPolicy:
-${normal.replace(/^  /gm, '')}# owned plugin pointers only
+# owned plugin pointers only
 - insert:
     - id: alex-codex-transient-close
       name: ${modulePath('codex-transient-close/index.mjs')}
@@ -70,19 +55,16 @@ function assertRefuses(source, code) {
   assert.throws(() => migrate(source), error => error instanceof ProfileMigrationError && (!code || error.code === code));
 }
 
-test('canonical targeted migration removes known baselines/fork and upgrades exactly one global engine', () => {
+test('canonical targeted migration removes the known baseline and upgrades exactly one global engine', () => {
   const result = migrate(canonical);
   assert.equal(result.changed, true); assert.equal(result.requiresCompatValidation, true);
   assert.equal(Object.isFrozen(result), true); assert.equal(Object.isFrozen(result.changes), true);
   assert.ok(result.changes.every(Object.isFrozen));
   assert.ok(result.candidate.includes(permissions)); assert.ok(result.candidate.includes(unrelated));
-  assert.ok(result.candidate.includes(`    webSearch: true # keep this comment\n    searchModel: gemini-3.8-flash-low\n    quotaResetRetry:\n      enabled: true\n      maxWaitMs: 86400000\n`));
   const rows = parse(result.candidate), inserts = plugins(result.candidate);
   assert.equal(rows.find(row => row.id === 'llm-retry').disabled, true);
   assert.equal(rows.some(row => row.id === 'dsh-tui-auth'), false);
-  assert.equal(rows.find(row => row.id === 'llm-pi-ai-antigravity').config.retryPolicy, undefined);
   assert.equal(inserts.filter(row => row.id === 'alex-llm-resilience').length, 1);
-  assert.equal(inserts.some(row => row.id === 'antigravity-quota-retry'), false);
   assert.deepEqual(find(result.candidate, 'alex-llm-resilience').config, {});
   assert.equal(find(result.candidate, 'alex-codex-transient-close').name, modulePath('codex-transient-close/index.mjs'));
   assert.equal(find(result.candidate, 'alex-llm-resilience').name, modulePath('llm-resilience/lib/index-v6-unified.mjs'));
@@ -146,19 +128,11 @@ test('explicit normal fields map without filling native defaults or comparing eq
         retryableCodes: [SERVER, TRANSPORT]
         backoff:
           initialDelayMs: 5000 # explicit, equal central value is still provenance
-- id: llm-pi-ai-antigravity
-  config:
-    webSearch: true
-    retryPolicy:
-      mode: normal
-      maxRetries: 0
-      retryableCodes: [ANTIGRAVITY_QUOTA_RESET, SERVER]
 `;
   const result = migrate(source);
   assert.ok(result.candidate.startsWith(source), 'custom registered policies stay intact');
   assert.deepEqual(find(result.candidate, 'alex-llm-resilience').config.providers, {
     'other-explicit-route': { maxRetries: 2, initialDelayMs: 5000, retryableCodes: ['SERVER', 'TRANSPORT'] },
-    'google-antigravity': { maxRetries: 0, retryableCodes: ['SERVER'] },
   });
   assert.equal(migrate(result.candidate).changed, false);
 });
@@ -204,18 +178,20 @@ for (const cap of [0, 1, 2, 3, 4, 10, 11, 25]) test(`explicit local self-heal ca
 });
 
 test('owned entry drift and foreign pointers are refused rather than overwritten', () => {
-  for (const [id, module] of [['alex-llm-resilience', 'llm-resilience/index.mjs'], ['alex-codex-transient-close', 'codex-transient-close/index.mjs'], ['alex-agent-self-heal', 'agent-self-heal/lib/index-v2-persistence.mjs'], ['antigravity-quota-retry', 'antigravity-quota-retry/index.mjs']]) {
+  for (const [id, module] of [['alex-llm-resilience', 'llm-resilience/index.mjs'], ['alex-codex-transient-close', 'codex-transient-close/index.mjs'], ['alex-agent-self-heal', 'agent-self-heal/lib/index-v2-persistence.mjs']]) {
     assertRefuses(`- insert:\n    - id: ${id}\n      name: /foreign/plugins/${module}\n`, 'foreign-owned-module');
     assertRefuses(`- insert:\n    - id: ${id}\n      name: ${modulePath(module)}\n      inject: [foreign]\n`, 'unsupported-explicit-field');
   }
   assertRefuses(`- insert:\n    - id: alex-agent-self-heal\n      name: ${modulePath('agent-self-heal/index.mjs')}\n`, 'foreign-owned-module');
 });
 
-test('custom always, unknown codes, unmapped providers and custom quota cap fail for review', () => {
+test('custom always, unknown codes and unmapped providers fail for review', () => {
   assertRefuses('- id: dsh-tui-auth\n  config:\n    retryPolicies:\n      openai-codex: { mode: always }\n', 'unsupported-explicit-mode');
   assertRefuses('- id: dsh-tui-auth\n  config:\n    retryPolicies:\n      openai-codex: { mode: normal, retryableCodes: [UNKNOWN_CODE] }\n', 'unsupported-explicit-codes');
   assertRefuses('- id: llm-custom-unknown\n  config:\n    retryPolicy: { mode: normal, maxRetries: 2 }\n', 'unmapped-provider-policy');
-  assertRefuses(`- insert:\n    - id: antigravity-quota-retry\n      name: ${modulePath('antigravity-quota-retry/index.mjs')}\n      config: { maxQuotaWaitMs: 5000 }\n`, 'custom-quota-cap-needs-review');
+  // Antigravity is retired: its quota code is unknown on every route, and its row's policy is no longer mapped.
+  assertRefuses('- id: dsh-tui-auth\n  config:\n    retryPolicies:\n      google-antigravity: { mode: normal, retryableCodes: [ANTIGRAVITY_QUOTA_RESET] }\n', 'unsupported-explicit-codes');
+  assertRefuses('- id: llm-pi-ai-antigravity\n  config:\n    retryPolicy: { mode: normal, maxRetries: 2 }\n', 'unmapped-provider-policy');
 });
 
 test('existing central exception merges are sparse; conflicting authority is refused', () => {
@@ -274,21 +250,6 @@ test('native false is toggled minimally and missing disabled field is appended s
   const missing = migrate('- id: llm-retry\n# following comment\n- id: other\n  config: true\n');
   assert.equal(parse(missing.candidate)[0].disabled, true);
   assert.ok(missing.candidate.includes('# following comment\n- id: other\n  config: true\n'));
-});
-
-test('fork removal among unrelated entries leaves their complete original bytes unchanged', () => {
-  const before = `- insert:
-    - id: first
-      name: /owner/first.mjs
-# the legacy fork follows
-    - id: antigravity-quota-retry
-      name: ${modulePath('antigravity-quota-retry/index.mjs')}
-# keep the next entry comment
-${unrelated}`;
-  const result = migrate(before);
-  assert.ok(result.candidate.includes('    - id: first\n      name: /owner/first.mjs\n'));
-  assert.ok(result.candidate.includes(`# keep the next entry comment\n${unrelated}`));
-  assert.equal(plugins(result.candidate).some(row => row.id === 'antigravity-quota-retry'), false);
 });
 
 test('CRLF and trailing-no-newline profiles retain original bytes outside edits', () => {
@@ -410,19 +371,6 @@ test('a profile directory makes owned rows profile-relative and accepts them bac
   assert.equal(find(upgraded, 'alex-agent-self-heal').name, relative('agent-self-heal/lib/index-v7-unified.mjs'));
   assert.equal(find(upgraded, 'alex-codex-transient-close').name, modulePath('codex-transient-close/index.mjs'));
   assert.throws(() => migrateResilienceProfile('[]\n', { repoRoot: root, profile: 'dsh-tui', profileDir: 'relative/dir' }), TypeError);
-});
-
-test('the superseded 60min quota note is replaced in place; the new note is idempotent', () => {
-  const legacy = '# Harness recovery: reset hints never extend the shared cap (at most 60min); larger minimums suspend.';
-  const row = '- id: llm-pi-ai-antigravity\n  config:\n    quotaResetRetry:\n      enabled: true\n      maxWaitMs: 86400000\n';
-  const fresh = migrate(row);
-  assert(fresh.candidate.startsWith('# Harness recovery: provider reset hints are waited up to the shared 24h provider-wait cap; larger minimums suspend.\n' + row));
-  const old = migrate(`${legacy}\n${row}`);
-  assert(!old.candidate.includes(legacy)); assert.equal(old.candidate.split('# Harness recovery:').length, 2);
-  assert(old.candidate.startsWith('# Harness recovery: provider reset hints are waited up to the shared 24h provider-wait cap'));
-  assert.equal(migrate(old.candidate).changed, false);
-  // A disabled reset (Companion) gets no note at all.
-  assert(!migrate(row.replace('enabled: true', 'enabled: false')).candidate.includes('# Harness recovery:'));
 });
 
 test('owner7/controller6 are owned paths: renamed ids still refuse, and the previous pair is accepted', () => {

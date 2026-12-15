@@ -47,12 +47,12 @@ test('actual Gateway creates dedicated cwd; native host reads and workspace-only
     { id: 'spill-local', config: { root: join(home, 'spill') } },
     { id: 'attachment-local', config: { root: join(home, 'attachments') } },
     { id: 'webserver', config: { host: '127.0.0.1', port: 0, compression: 'gzip', compressionLevel: 1, compressionThresholdBytes: 1024 } },
-    { id: 'web-runtime', config: { openBrowser: false, printUrl: false, surfaceContext: false, trustedHosts: [] } },
+    { id: 'web-runtime', config: { openBrowser: false, printUrl: false, surfaceContext: false } },
   );
   for (const [name, content] of Object.entries(files)) await writeFile(join(dir, name), name === 'cordis.patch.yml' ? YAML.stringify(patch) : content);
   const boot = await load('dsh-app-boot');
   const profile = boot.loadProfileDirectory('task79-native-test', dir, anchor);
-  const origin = { name: 'companion', dir, patchPath: join(dir, 'cordis.patch.yml'), installAnchor: anchor, cwd: process.cwd(), home, startedBundles: ['@deepseek-ai/dsh-base', '@deepseek-ai/dsh-web-app'], overlays: [] };
+  const origin = { name: 'companion', dir, patchPath: join(dir, 'cordis.patch.yml'), installAnchor: anchor, cwd: process.cwd(), home, startedBundles: ['@deepseek-ai/dsh-base', '@deepseek-ai/dsh-web-app'], overlayPaths: [] };
   let app;
   const evidence = { preparedNotInstalled: true, modelCalls: 0, processCwd: process.cwd() };
   try {
@@ -70,14 +70,20 @@ test('actual Gateway creates dedicated cwd; native host reads and workspace-only
       resolveModel(provider, model) { return Promise.resolve({ provider, id: model, name: model, inputModalities: ['text', 'image'] }); }
       stream() { evidence.modelCalls++; assert.fail('No fixture model request is permitted'); }
     }
-    await app.plugin({ name: 'own-fixture-image-metadata', inject: ['llm'], apply: ctx => { ctx.effect(() => ctx.llm.registerAdapter(['openai-codex', 'fixture-no-network'], new FixtureMetadata())); } });
+    // The Companion's default route is deepseek-official/deepseek-flash (image-capable in dsh-llm-deepseek);
+    // llm-deepseek is off here, so the fixture answers that route's metadata.
+    await app.plugin({ name: 'own-fixture-image-metadata', inject: ['llm'], apply: ctx => { ctx.effect(() => ctx.llm.registerAdapter(['deepseek-official', 'fixture-no-network'], new FixtureMetadata())); } });
     assert.equal(app.sessionController.constructor.name, 'CompanionSessionController');
-    const invoke = request => app.typertGateway.invoke({ namespace: 'session', method: 'create', args: { request }, signal: new AbortController().signal });
+    // 0.3 Gateway calls name the Peer they speak for; browserPeer is Connection's trusted in-process owner.
+    const invoke = request => app.typertGateway.invoke({ namespace: 'session', method: 'create', args: { request }, peer: app.connection.browserPeer, signal: new AbortController().signal });
     const receipt = await invoke({ agentPreset: 'companion' });
     const agent = app.agents.get(receipt.sessionId);
     assert.ok(agent);
     assert.equal(agent.session.header.cwd, COMPANION_WORKSPACE_ROOT);
     assert.equal(app.agentPresets.composedPreset(agent.ctx), 'companion');
+    // Exactly the 0.2 tool set: no SDK update may add a model tool the workspace guard does not cover
+    // (0.3 tool-fs would add apply_patch; the profile turns it off).
+    assert.deepEqual(app.tools.getAll(agent).map(row => row.name).sort(), ['bash', 'edit', 'list', 'read', 'read_image', 'research', 'session', 'skill', 'write']);
     const policy = app.sandboxPolicy.resolve({ session: agent.session });
     assert.equal(policy.mode, 'workspace-write');
     assert.equal(policy.workspaceRoot, COMPANION_WORKSPACE_ROOT);
@@ -92,7 +98,9 @@ test('actual Gateway creates dedicated cwd; native host reads and workspace-only
     const ownedWorkspace = await mkdtemp(join(COMPANION_WORKSPACE_ROOT, '.dumps', 'task79-fixture-'));
     const { ToolCallId } = await load('dsh-llm');
     let call = 0;
-    const tool = (name, args, subject = agent, signal = new AbortController().signal) => app.tools.execute({ name, callId: ToolCallId(`fixture-${++call}`), arguments: args, agent: subject, signal });
+    // 0.3 executes a batch of model tool calls with JSON arguments through the root registry.
+    const tool = async (name, args, subject = agent, signal = new AbortController().signal) => (await app.tools.execute({
+      calls: [{ type: 'tool-call', id: ToolCallId(`fixture-${++call}`), name, arguments: JSON.stringify(args) }], agent: subject, signal })).results[0].result;
     const hostRead = await tool('read', { file_path: outside });
     assert.equal(hostRead.isError, false);
     assert.ok(JSON.stringify(hostRead.value).includes('SYNTHETIC_HOST_READ'));
@@ -134,7 +142,10 @@ test('actual Gateway creates dedicated cwd; native host reads and workspace-only
     assert.ok(ask.reason.includes(`CWD: ${COMPANION_WORKSPACE_ROOT}`));
     const refusedLegacyBash = await app.waterfall(scopeTarget(legacy, legacy), 'tools/pre-execute', { ...bashExec, agent: legacy }, () => Promise.resolve({ kind: 'allow' }));
     assert.equal(refusedLegacyBash.kind, 'deny');
-    assert.equal((await tool('write', { file_path: outside, content: 'MUST_NOT_WRITE' }, legacy)).isError, true);
+    // 0.3 moves the native workspace-write boundary to the Session's working directory (here the legacy
+    // home), so this denial must come from the companion guard, not the sandbox.
+    const legacyWrite = await tool('write', { file_path: outside, content: 'MUST_NOT_WRITE' }, legacy);
+    assert.equal(legacyWrite.isError, true); assert.match(JSON.stringify(legacyWrite), /workspace-session-scope-denied/);
     assert.equal((await tool('edit', { file_path: outside, old_string: 'SYNTHETIC', new_string: 'MUST_NOT_EDIT' }, legacy)).isError, true);
     assert.equal(legacy.session.header.cwd, home);
     const canceled = new AbortController(); canceled.abort();

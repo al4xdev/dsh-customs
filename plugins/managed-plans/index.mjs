@@ -36,13 +36,17 @@ export class ManagedPlans extends Service {
     this.browser = null;
     // Native inbox events provide a replayable delivery receipt. Flush them before
     // acknowledging the project notice, avoiding duplicate delivery after a crash.
-    ctx.sessionProjections.register({ key: 'managedPlanDelivery', stateVersion: 1,
+    // DSH 0.3 register() yields a handle to read through; the registry-level
+    // stateOf(session, key) is deprecated. Deliveries await it, so a failed
+    // registration surfaces there instead of as an unhandled rejection here.
+    this.delivery = Promise.resolve(ctx.sessionProjections.register({ key: 'managedPlanDelivery', stateVersion: 1,
       stateSchema: z.object({ ids: z.array(z.string()) }), init: () => ({ ids: [] }),
       apply(state, event) {
         if (event.type !== 'agent/inbox/spliced') return state;
         const ids = event.data.inserted.filter(m => m.source?.kind === 'managed-plan' && typeof m.source.notification_id === 'string').map(m => m.source.notification_id);
         return ids.length ? { ids: [...new Set([...state.ids, ...ids])] } : state;
-      } });
+      } }));
+    this.delivery.catch(() => {});
     ctx.systemPrompt.section({ name: 'managed-plans:artifacts', order: ctx.systemPrompt.getSectionOrder('PLAN_POLICY'),
       text: () => 'Managed .plan tools create and review project artifacts; they do not enter native Plan mode or change permissions. Use plan_stage to create/revise an artifact, not exit_plan_mode. Its result states whether this exact revision is approved or awaits review. Project autoApprove may approve a newly staged revision automatically; only approved tasks authorize execution. Reopening is an exact-copy proposal and does not inherit approval. Plans belong to the workspace, not the creating session: another session in that workspace may finish approved work with the exact revision and evidence. Never edit .plan mirrors or registry directly.' });
     this.registerTools();
@@ -290,6 +294,7 @@ export class ManagedPlans extends Service {
       const id = agent.session.id;
       const notices = await this.withStore(agent, false, s => s.pendingNotifications(id));
       if (!notices.length) return false;
+      const delivery = await this.delivery;
       await this.withStore(agent, true, async store => {
         // Re-read inside the writer transaction boundary; queued notices can be
         // superseded by revision/closure while their originating session is offline.
@@ -298,7 +303,7 @@ export class ManagedPlans extends Service {
           if (!notice.is_current || notice.action === 'superseded' || (notice.action === 'execute' && !notice.execution_authorized)) {
             await store.ackNotification(notice.notification_id); continue;
           }
-          const seen = this.ctx.sessionProjections.stateOf(agent.session, 'managedPlanDelivery')?.ids.includes(notice.notification_id);
+          const seen = delivery.stateOf(agent.session)?.ids.includes(notice.notification_id);
           const wake = notice.action === 'execute' || notice.action === 'revise';
           if (!seen) {
             const instruction = notice.action === 'execute' ? 'Owner approved this exact tasks revision. Use plan_read to recheck it before implementing; no other revision is approved.'

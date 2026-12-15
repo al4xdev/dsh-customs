@@ -1,17 +1,30 @@
 const active = goal => goal?.phase === 'active' && goal.activation === 'armed' && typeof goal.id === 'string';
 
+/**
+ * Whether `agent` is the exact live instance this runtime registered and the root of its own
+ * runtime tree. DSH 0.3 removed `agents.roots()`/`isOwnedBy()` (upgrade guide v0.2.1-rc.3,
+ * subagent-runtime-ownership): an ordinary live Agent is one whose header origin is not
+ * `subagent`, and the subagent service, when composed, answers `rootOf(agent) === agent`
+ * (it throws for an unmanaged delegate or a stale instance). A resumed fork can itself be a root.
+ */
+export function isLiveRoot(agents, subagents, agent) {
+  if (!agent?.session || agents?.get?.(agent.id) !== agent || agent.session.header?.origin === 'subagent') return false;
+  if (typeof subagents?.rootOf !== 'function') return true;
+  try { return subagents.rootOf(agent) === agent; } catch { return false; }
+}
+
 /** Observed execution only: never infer active time from goal age or disk history. */
 export class ActiveGoalRuntime {
-  constructor(goals, agents, now = () => performance.now()) {
+  /** `subagents` returns the optional subagent service at call time: it can load after this runtime. */
+  constructor(goals, agents, now = () => performance.now(), subagents = () => undefined) {
     this.goals = goals;
     this.agents = agents;
     this.now = now;
+    this.subagents = subagents;
     this.states = new WeakMap();
   }
   state(agent) {
-    // Live runtime ownership matters: a resumed fork can itself be a root.
-    if (!agent?.session || this.agents?.get?.(agent.id) !== agent
-      || typeof this.agents.roots !== 'function' || !this.agents.roots().includes(agent)) {
+    if (!isLiveRoot(this.agents, this.subagents(), agent)) {
       this.states.delete(agent);
       return null;
     }

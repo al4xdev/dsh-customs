@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { activityTime, rootHeader } from './activity-order.mjs';
 import { verifiedMessageActivityHeader } from './message-heads.mjs';
+import { rootOf } from './root.mjs';
 
 /** Observe public post-commit metadata. Neither a waterfall answerer nor a history/Agent reader. */
 export function createCatalogActivity(ctx, { identityOf } = {}) {
@@ -11,7 +12,7 @@ export function createCatalogActivity(ctx, { identityOf } = {}) {
   const persistence = ctx.get('sessionPersistence');
   const storageRoot = persistence?.config?.root;
   const compression = persistence?.config?.compression;
-  const root = ctx.root;
+  const root = rootOf(ctx);
   const ownerFiber = ctx.fiber, rootFiber = root.fiber;
   const ownerUid = ownerFiber.uid, rootUid = rootFiber.uid;
   const captured = [sessions, persistence].map(identityOf);
@@ -34,7 +35,7 @@ export function createCatalogActivity(ctx, { identityOf } = {}) {
     try {
       const valid = Number.isSafeInteger(ownerUid) && ownerUid >= 0 && Number.isSafeInteger(rootUid) && rootUid >= 0 &&
         ownerFiber.uid === ownerUid && rootFiber.uid === rootUid &&
-        ctx.fiber === ownerFiber && ctx.root === root && root.fiber === rootFiber &&
+        ctx.fiber === ownerFiber && rootOf(ctx) === root && root.fiber === rootFiber &&
         ctx.get('profileContext') === profile && profile?.name === 'companion' &&
         typeof profileDir === 'string' && profileDir.length > 0 && profile.dir === profileDir &&
         root.get('profileContext') === profile && captured.every(value => value != null) &&

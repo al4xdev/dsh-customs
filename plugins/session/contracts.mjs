@@ -1,6 +1,20 @@
 import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
+import { isAbsolute } from 'node:path';
 import { READ_OPERATIONS, parseReadRequest, usesReadRouter, validReadId } from './read-contracts.mjs';
 import { normalizeNewlines, refusedCharacter } from './approval-text.mjs';
+
+/**
+ * The absolute root of the JSONL session persistence, or undefined for any other backend.
+ * Since DSH 0.3 the service's `name` is the Cordis service name `sessionPersistence` for every
+ * backend (dsh-session-persistence SessionPersistence; 0.2's JSONL class overrode it with
+ * `session-persistence-jsonl`), so the JSONL backend is recognized by its own `hasStoredJsonl`.
+ * The 0.2 name is still accepted: no other backend ever carried it.
+ */
+export function jsonlPersistenceRoot(persistence) {
+  const root = persistence?.config?.root;
+  if (typeof root !== 'string' || !isAbsolute(root)) return undefined;
+  return typeof persistence.hasStoredJsonl === 'function' || persistence.name === 'session-persistence-jsonl' ? root : undefined;
+}
 
 export const OPERATIONS = ['help', 'list', 'inspect', 'read', ...READ_OPERATIONS, 'send', 'resume', 'ask', 'recap'];
 export const MAX_QUESTION_BYTES = 8 * 1024;

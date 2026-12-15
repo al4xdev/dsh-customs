@@ -29,8 +29,13 @@ if (process.argv[2] === '--self-heal-original-guard') {
   } });
 }
 const { Context } = await host('cordis');
-const { Session, KNOWN_SESSION_EVENT_TYPES } = await host('dsh-session');
-const { default: Jsonl } = await host('dsh-session-persistence-jsonl');
+// DSH 0.3: Session left dsh-session for dsh-session-store and is built only from Session data
+// (guide v0.2.3-alpha.3 session-construction-data); the JSONL backend is a named class beside the
+// module plugin; registered state lives in ctx.sessionData, which projections inject.
+const { KNOWN_SESSION_EVENT_TYPES, SESSION_FORMAT_VERSION, SessionId, interruptedTurnClosers } = await host('dsh-session');
+const { Session } = await host('dsh-session-store');
+const { JsonlSessionPersistence: Jsonl } = await host('dsh-session-persistence-jsonl');
+const { default: SessionData } = await host('dsh-session-data-persisted');
 const { default: Projections } = await host('dsh-session-projection');
 const { validateStoredEvents, SessionFormatUnsupportedError, SessionReadOnlyError } = await host('dsh-session-persistence');
 const selfHeal = await import(process.env.SELF_HEAL_PLUGIN_MODULE
@@ -54,10 +59,29 @@ function installOwner(ctx) {
   return controller;
 }
 
-function unboundedFixture() {
-  // Policy-3 / payload-2 history: one warned unbounded chain far beyond ten.
+/**
+ * A detached Session over fresh in-memory data, for building stored-history fixtures. Its own
+ * root Context mounts only the Session data service: with no `sessionPersistence` provider, the
+ * data keeps its log in memory (dsh-session-data-persisted createData), so nothing is written.
+ */
+async function detachedSession() {
+  const ctx = new Context();
+  await ctx.plugin(SessionData);
   const id = randomUUID();
-  const session = Session.create(id, undefined, { version: 4, id, createdAt: 0, isSeeded: false });
+  const data = await ctx.sessionData.create({ version: SESSION_FORMAT_VERSION, id: SessionId(id), createdAt: 0, isSeeded: false });
+  // Empty unseeded data stays empty: the first event below is seq 0, as with 0.2's Session.create.
+  return { session: Session.fromData(data, { mode: 'create' }), dispose: async () => { await data.close(); await ctx.fiber.dispose(); } };
+}
+
+/** The state a 0.3 read open folds: the stored log plus its in-memory interrupted-turn closers. */
+function withReadState(source) {
+  const closers = interruptedTurnClosers(source.events);
+  return { ...source, closerTypes: closers.map(event => event.type), readState: closers.reduce(foldState, source.state) };
+}
+
+async function unboundedFixture() {
+  // Policy-3 / payload-2 history: one warned unbounded chain far beyond ten.
+  const { session, dispose } = await detachedSession();
   session.append('turn/start', { turn: 1 });
   session.append('step/start', position);
   let state = initial();
@@ -81,15 +105,15 @@ function unboundedFixture() {
     session.append(AUDIT_EVENT, { version: AUDIT_VERSION, action: 'retry-requested', ...position, causalSeq: attempt.seq, state });
   }
   const events = session.snapshotEvents();
-  return { header: session.header, events, state: events.reduce(foldState, initial()) };
+  await dispose();
+  return withReadState({ header: session.header, events, state: events.reduce(foldState, initial()) });
 }
 
-function fixture(kind) {
+async function fixture(kind) {
   if (kind === 'unbounded-v2') return unboundedFixture();
   const reservedOnly = kind.endsWith('reserved');
   const unified = kind === 'unified-reserved';
-  const id = randomUUID();
-  const session = Session.create(id, undefined, { version: 4, id, createdAt: 0, isSeeded: false });
+  const { session, dispose } = await detachedSession();
   session.append('turn/start', { turn: 1 });
   session.append('step/start', position);
   let state = initial();
@@ -121,7 +145,8 @@ function fixture(kind) {
     audit('suspended', decision.state, attempt.seq);
   }
   const events = session.snapshotEvents();
-  return { header: session.header, events, state: events.reduce(foldState, initial()) };
+  await dispose();
+  return withReadState({ header: session.header, events, state: events.reduce(foldState, initial()) });
 }
 
 async function freshReader(input) {
@@ -138,10 +163,14 @@ async function readInFreshProcess(input) {
   const ctx = new Context();
   let handle;
   try {
+    // Constructing the backend provides ctx.sessionPersistence, which the 0.3 Session data
+    // service reads; projections register their state through ctx.sessionData.
     const backend = new Jsonl(ctx, { root: input.root, compression: input.compression });
-    new Projections(ctx);
+    await ctx.plugin(SessionData);
+    await ctx.plugin(Projections);
     // Fail immediately if a future implementation tries to acquire write ownership.
     backend.acquireLease = () => { throw new Error('read-only probe attempted write ownership'); };
+    backend.acquireWriteLease = () => { throw new Error('read-only probe attempted write ownership'); };
     const originalOpen = backend.open.bind(backend);
     backend.open = (id, access, options) => {
       assert.equal(access, 'read');
@@ -153,28 +182,42 @@ async function readInFreshProcess(input) {
     handle.append = () => { throw new Error('read-only probe attempted append'); };
     handle.flush = () => { throw new Error('read-only probe attempted flush'); };
     const slice = await handle.read();
+    const { access } = handle;
+    await handle.close();
+    handle = undefined;
     const beforeOwner = slice.events.filter(event => event.type === AUDIT_EVENT).length;
-    const session = Session.fromRestore(input.id, slice.events, handle.header, handle.inheritedEventCount, slice.eventState);
-    assert.equal(ctx.sessionProjections.stateOf(session, PROJECTION_KEY), undefined);
+    // 0.3 has no Session.fromRestore: the cold read is ctx.sessionData.open(id, { mode: 'read' }),
+    // a snapshot that owns no handle (through the guarded backend.open above). Its State Map is
+    // what sessionProjections.stateOf(session, key) reads through session.readonlyView().
+    const data = await ctx.sessionData.open(SessionId(input.id), { mode: 'read' });
+    const stateOf = key => {
+      const entry = data.getState(key);
+      if (entry?.meta.error) throw entry.error;
+      return entry?.value;
+    };
+    assert.equal(stateOf(PROJECTION_KEY), undefined);
     const controller = installOwner(ctx);
-    const state = ctx.sessionProjections.stateOf(session, PROJECTION_KEY);
-    const expected = slice.events.reduce((value, event) => {
+    const state = stateOf(PROJECTION_KEY);
+    // 0.3 read opens close an interrupted final turn in memory (dsh-session-data-persisted openRead,
+    // the same closers a write open stores on resume). The original durable prefix must remain exactly
+    // unchanged, and only those SDK closers may follow it: never an audit or a message.
+    const view = data.snapshotEvents();
+    assert.deepEqual(view.slice(0, slice.events.length), slice.events);
+    assert.deepEqual(view.slice(slice.events.length).map(event => event.type), interruptedTurnClosers(slice.events).map(event => event.type));
+    const storedState = slice.events.reduce((value, event) => {
       assertAuditReadable(event, selfHeal.stateSchema);
       return foldState(value, event);
     }, initial());
-    assert.deepEqual(state, expected, 'late owner registration folds the full stored log');
+    assert.deepEqual(state, view.slice(slice.events.length).reduce(foldState, storedState), 'late owner registration folds the full read view');
     selfHeal.stateSchema.parse(state);
-    assert.equal(slice.events.filter(event => event.type === AUDIT_EVENT).length, beforeOwner);
-    // Restoring a detached Session may add an in-memory end-seed marker. The
-    // original durable prefix must nevertheless remain exactly unchanged.
-    assert.deepEqual(session.snapshotEvents(0, slice.events.length), slice.events);
-    const accounting = ctx.sessionProjections.stateOf(session, ACCOUNTING_KEY);
+    assert.equal(view.filter(event => event.type === AUDIT_EVENT).length, beforeOwner);
+    const accounting = stateOf(ACCOUNTING_KEY);
     const provider = input.provider ?? 'fixture';
-    const budget = recoveryBudget(state, accounting, ctx.sessionProjections.stateOf(session, 'llmRetry'), controller.policyFor(provider), provider);
+    const budget = recoveryBudget(state, accounting, stateOf('llmRetry'), controller.policyFor(provider), provider);
     return { count: slice.events.length, auditCount: beforeOwner, eventHash: digest(JSON.stringify(slice.events)),
-      state, dedupe: state.seen ? decide(state, position, state.seen.attemptSeq, facts, 10).kind : undefined,
+      state, storedState, closerTypes: view.slice(slice.events.length).map(event => event.type), dedupe: state.seen ? decide(state, position, state.seen.attemptSeq, facts, 10).kind : undefined,
       next: decide(state, { turn: 99, step: 1 }, slice.events.length + 100, facts, 10).kind,
-      access: handle.access, accounting, budget,
+      access, accounting, budget,
       unifiedCanRetry: Boolean(controller.plan({ provider, failure: { code: 'SERVER' }, previousRetry: budget.consumed, policy: budget.policy })) };
   } finally {
     await handle?.close();
@@ -250,7 +293,7 @@ if (process.argv[2] === '--self-heal-original-guard') {
     let writer, reader;
     try {
       const backend = new Jsonl(ctx, { root, compression: 'zstd' });
-      writer = await backend.create({ version: 4, id: randomUUID(), createdAt: 0, isSeeded: false });
+      writer = await backend.create({ version: SESSION_FORMAT_VERSION, id: SessionId(randomUUID()), createdAt: 0, isSeeded: false });
       await writer.flush();
       const id = writer.id;
       await writer.close();
@@ -268,13 +311,14 @@ if (process.argv[2] === '--self-heal-original-guard') {
     test(`${compression}: real filesystem ${kind} roundtrip across fresh process and absent/late owner`, async () => {
       await mkdir(scratch, { recursive: true });
       const root = await mkdtemp(join(scratch, `${compression}-${kind}-`));
-      const source = fixture(kind);
+      const source = await fixture(kind);
       const ctx = new Context();
       let handle;
       let path;
       try {
         const backend = new Jsonl(ctx, { root, compression });
-        new Projections(ctx);
+        await ctx.plugin(SessionData);
+        await ctx.plugin(Projections);
         installOwner(ctx);
         handle = await backend.create(source.header);
         await handle.append(source.events);
@@ -291,7 +335,8 @@ if (process.argv[2] === '--self-heal-original-guard') {
       assert.equal(loaded.access, 'read');
       assert.equal(loaded.count, source.events.length);
       if (kind === 'unbounded-v2') {
-        assert.equal(loaded.auditCount, 29); assert.deepEqual(loaded.state, source.state);
+        assert.equal(loaded.auditCount, 29); assert.deepEqual(loaded.storedState, source.state); assert.deepEqual(loaded.state, source.readState);
+        assert.deepEqual(loaded.closerTypes, ['step/end', 'turn/end']); assert.deepEqual(loaded.closerTypes, source.closerTypes);
         assert.equal(loaded.state.chain.cycle, 14); assert.equal(loaded.state.chain.maxCycles, UNBOUNDED_RETRIES); assert.equal(loaded.state.chain.warnedCode, 'TRANSPORT');
         assert.equal(loaded.accounting.ownership.retry, 14); assert.equal(loaded.accounting.unsafe, false);
         assert.equal(loaded.budget.consumed, 14); assert.equal(loaded.budget.cap, UNBOUNDED_RETRIES); assert.equal(loaded.unifiedCanRetry, true);
@@ -300,7 +345,10 @@ if (process.argv[2] === '--self-heal-original-guard') {
       }
       assert.equal(loaded.auditCount, kind.endsWith('reserved') ? 1 : 10);
       assert.equal(loaded.eventHash, digest(JSON.stringify(source.events)), 'all audits, messages and causal sequences survive');
-      assert.deepEqual(loaded.state, source.state);
+      assert.deepEqual(loaded.storedState, source.state);
+      assert.deepEqual(loaded.state, source.readState, 'the read view folds only the SDK closers after the stored audits');
+      // Every fixture ends mid-step, so the read view really carries the closers.
+      assert.deepEqual(loaded.closerTypes, ['step/end', 'turn/end']); assert.deepEqual(loaded.closerTypes, source.closerTypes);
       assert.equal(loaded.dedupe, 'duplicate');
       assert.equal(loaded.state.chain.maxCycles, 3);
       assert.equal(loaded.state.chain.cycle, kind.endsWith('reserved') ? 1 : 3);

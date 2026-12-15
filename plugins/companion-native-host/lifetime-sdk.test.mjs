@@ -6,17 +6,20 @@ import { sdk } from './test-fixture.mjs';
 // Actual Cordis lifetimes with synthetic controller collaborators. This proves the lifetime contract,
 // not a bypass of the complete Loader/native-scope/permit boundary or a live-runtime exploit.
 async function fixture(t, { operatorOwner = false, acquireGate } = {}) {
-  const { Context, symbols } = await sdk('cordis');
+  const [{ Context, symbols }, { Peer }] = await Promise.all([sdk('cordis'), sdk('dsh-client-connection')]);
   const root = new Context();
   let ctx, operatorCtx;
   const owner = root.plugin({ name: 'own-host-lifetime', apply(value) { ctx = value; } }); await owner.await();
   let operatorFiber;
   if (operatorOwner) { operatorFiber = root.plugin({ name: 'own-operator-lifetime', apply(value) { operatorCtx = value; } }); await operatorFiber.await(); }
   else operatorCtx = root;
+  // DSH 0.3 Connection has no `operator`; its Host-wide owner Peer is `browserPeer`, an actual SDK Peer
+  // with its own scope fiber (dsh-client-connection/src/rpc-host.ts, src/peer.ts).
+  const hostPeer = new Peer(operatorCtx, { principal: { kind: 'owner' } });
   const key = {}, identities = new Map(); let leases = 0, armed = false, ran = 0;
   const values = Object.fromEntries(['agents', 'goals', 'sessionProjections', 'typert', 'typertGateway'].map(name => [name, {}]));
   values.profileContext = { name: 'companion', dir: '/OWN/lifetime-sdk' };
-  values.connection = { operator: { ctx: operatorCtx } };
+  values.connection = { browserPeer: hostPeer };
   values.agentPresets = { async acquireScope() {
     if (armed && acquireGate) await acquireGate.promise;
     leases++; let closed = false;
@@ -26,13 +29,14 @@ async function fixture(t, { operatorOwner = false, acquireGate } = {}) {
   const identityOf = value => value?.[symbols.original] ?? value;
   for (const name of Object.keys(values)) identities.set(name, identityOf(root.get(name)));
   let boundary;
+  // The standing revision is modelled by the owner fiber, as the old mount record was.
   const controller = createHostController(ctx, { identityOf,
-    livePresetMounts: () => [{ key, presetId: 'companion', fiber: owner }],
+    presetMounted: async issued => issued === key && Number.isSafeInteger(owner.uid),
     createScope: () => ({ ctx, async dispose() {} }),
   }, async (_ctx, value) => { boundary = value; return { sources: [{ close() {} }], pushLoaded: false }; });
   t.after(async () => { await controller.close(); await owner.dispose(); await operatorFiber?.dispose(); await root.fiber.dispose(); });
   await controller.commit(); assert.equal(controller.status().available, true);
-  return { root, ctx, owner, operatorFiber, controller, identities, identityOf, boundary,
+  return { root, ctx, owner, operatorFiber, hostPeer, controller, identities, identityOf, boundary,
     restoreAlias(name) {
       providers.get(name)();
       const withdrawTemporary = root.provide(name, {}); withdrawTemporary();
@@ -58,9 +62,10 @@ test('actual SDK uid0 root works; disposed owner has no isDisposed flag and cann
   assert.equal(f.ran, 0); assert.equal(f.controller.status().available, false);
 });
 
-test('actual disposed operator-context fiber is denied although owner, root and all canonical service bindings survive', async t => {
+test('actual disposed Connection owner Peer is denied although owner, root and all canonical service bindings survive', async t => {
   const f = await fixture(t, { operatorOwner: true });
   await f.operatorFiber.dispose(); assert.equal(f.operatorFiber.uid, null);
+  assert.equal(f.hostPeer.ctx.fiber.uid, null); assert.equal(f.hostPeer.signal.aborted, true);
   assert.equal(typeof f.owner.uid, 'number'); assert.equal(f.root.fiber.uid, 0);
   for (const [name, value] of f.identities) assert.equal(f.identityOf(f.root.get(name)), value);
   await assert.rejects(f.controller.run(() => f.operation()), error => error.code === 'companionHost/unavailable');

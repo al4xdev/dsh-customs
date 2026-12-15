@@ -28,8 +28,12 @@ export async function apply(ctx, config = {}) {
   const sink = new MockSink(profile.dir);
   ctx.on('goal/changed', ({ agent, change }) => {
     try {
+      // DSH 0.3 removed AgentRegistry.roots() (upgrade guide v0.2.1-rc.3 subagent-runtime-ownership):
+      // a direct agents.create() is always an independent instance, so the "root" fence is now an
+      // ordinary live Agent from list() whose header is neither a subagent nor a seeded fork
+      // (side/rewind children are forks, so isSeeded covers them; dsh-session-data/src/data.ts buildForkCreation).
       if (ctx.get('profileContext') !== profile || profile.name !== 'companion' ||
-          ctx.agents.get(agent.id) !== agent || !ctx.agents.roots().includes(agent) ||
+          ctx.agents.get(agent.id) !== agent || !ctx.agents.list().includes(agent) ||
           agent.session.id !== agent.id || agent.session.header.agentPreset !== 'companion' ||
           agent.session.header.origin === 'subagent' || agent.session.header.isSeeded ||
           ctx.agentPresets.composedPreset(agent.ctx) !== 'companion' ||

@@ -11,6 +11,7 @@ const { Context } = await import(resolveHost('@deepseek-ai/cordis'));
 const { ToolRuntime } = await import(resolveHost('@deepseek-ai/dsh-tools'));
 const { CommandRuntime } = await import(resolveHost('@deepseek-ai/dsh-commands'));
 const { GoalService } = await import(resolveHost('@deepseek-ai/dsh-goal'));
+const NativeToolRegistry = await import(resolveHost('@deepseek-ai/dsh-tool-registry-native'));
 const scratch = fileURLToPath(new URL('../../.dumps/', import.meta.url));
 
 // Only the ephemeral session/projection/persistence adapters are fixtures. The
@@ -56,11 +57,17 @@ async function fixture(t, { phase = 'paused', goalsAvailable = true, autonomousB
   const ctx = new Context();
   ctx.provide('systemPrompt', { tools() {}, section() {}, getSectionOrder() { return 0; } });
   const tools = new ToolRuntime(ctx), commands = new CommandRuntime(ctx);
-  ctx.provide('agents', { get: id => live.get(id), roots: () => [agent, creator] });
+  // DSH 0.3 dispatches tools through a root registry; the native one offers every registration.
+  await ctx.plugin(NativeToolRegistry);
+  ctx.provide('agents', { get: id => live.get(id), list: () => [...live.values()] });
   ctx.provide('sandboxPolicy', { resolve: () => ({ mode: 'danger-full-access' }) });
+  // DSH 0.3 register() yields a handle whose stateOf(session) reads the unit.
   ctx.provide('sessionProjections', {
-    register(definition) { definitions.set(definition.key, definition); },
-    stateOf: projection,
+    register(definition) {
+      definitions.set(definition.key, definition);
+      return Promise.resolve({ stateOf: session => projection(session, definition.key),
+        readerFor: session => () => projection(session, definition.key), dispose: async () => {} });
+    },
   });
   ctx.provide('sessionPersistence', { async flush() {
     state.trace.push('flush'); state.flushes++;
@@ -76,7 +83,8 @@ async function fixture(t, { phase = 'paused', goalsAvailable = true, autonomousB
       return { ...state.goal };
     },
   });
-  if (nativeGoals) new GoalService(ctx);
+  // The native goal service registers its projection in an async init; load it as a plugin.
+  if (nativeGoals) await ctx.plugin(GoalService);
   const plugin = new ManagedPlans(ctx, { wakeAgent: true, autonomousByDefault });
   // Retain fixture directories as local evidence. No deletion or production state.
   t.after(() => { for (const writer of plugin.writers.values()) writer.dispose(); });
@@ -219,9 +227,11 @@ test('stale plan CAS never resumes or delivers a goal approval', async t => {
 
 test('autonomous tool approval and notification-only delivery never resume', async t => {
   const f = await fixture(t, { autonomousByDefault: true });
-  const execution = await f.tools.execute({ name: 'plan_stage', arguments: { title: 'Autonomous fixture',
-    plan: '# Autonomous fixture\n\nNot human approval.', category: 'tasks' }, agent: f.agent,
-    callId: 'autonomous-stage', signal: new AbortController().signal });
+  // DSH 0.3 executes a batch of model tool calls; arguments travel as the model's raw JSON.
+  const batch = await f.tools.execute({ calls: [{ type: 'tool-call', id: 'autonomous-stage', name: 'plan_stage',
+    arguments: JSON.stringify({ title: 'Autonomous fixture', plan: '# Autonomous fixture\n\nNot human approval.', category: 'tasks' }) }],
+    agent: f.agent, signal: new AbortController().signal });
+  const execution = batch.results[0].result;
   assert.equal(execution.isError, false, JSON.stringify(execution));
   const approved = JSON.parse(execution.value);
   assert.equal(approved.execution_authorized, true);

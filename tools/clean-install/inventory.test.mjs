@@ -11,7 +11,7 @@ async function fixture({ fallback = false, duplicatePi = false, missingCode = fa
   await mkdir(runtimeRoot); await mkdir(repoRoot);
   const roots = {};
   for (const [id, name] of Object.entries(packageNames)) {
-    const packageRoot = fallback && ['tui', 'antigravity'].includes(id) ? join(repoRoot, id === 'tui' ? 'frontend/dsh-tui' : 'plugins/dsh-antigravity') : join(runtimeRoot, 'node_modules', name);
+    const packageRoot = fallback && id === 'tui' ? join(repoRoot, 'frontend/dsh-tui') : join(runtimeRoot, 'node_modules', name);
     roots[id] = packageRoot;
     const metadata = { name: secretName && id === 'adapter' ? 'SECRET_NAME_CANARY' : name, version: '0.2.0-rc.2', exports: { './package.json': './package.json', '.': './index.js' }, secret: 'SECRET_VALUE_CANARY', scripts: { prepare: 'touch MUST_NEVER_EXECUTE' }, auth: { token: 'PRIVATE_AUTH_CANARY' } };
     if (restrictedPi && id === 'pi') metadata.exports = { '.': { import: './index.js' } };
@@ -20,26 +20,26 @@ async function fixture({ fallback = false, duplicatePi = false, missingCode = fa
     await file(join(packageRoot, 'index.js'), 'throw new Error("PACKAGE_MUST_NOT_EXECUTE");');
   }
   if (fallback) await symlink(join(runtimeRoot, 'node_modules'), join(repoRoot, 'node_modules'));
-  const code = { session: ['lib/index.js', 'lib/types/known-event-types.js'], pi: ['dist/index.js', 'dist/api/openai-codex-responses.js', 'dist/utils/provider-failure.js'], antigravity: ['lib/index.js'], tui: ['index.js', 'index.d.ts', 'index.d.ts.map', 'profiles.js', 'profiles.d.ts', 'profiles.d.ts.map'].map(name => 'lib/types/dsh-adapter/oauth/' + name) };
+  const code = { session: ['lib/index.js', 'lib/types/known-event-types.js'], pi: ['dist/index.js', 'dist/api/openai-codex-responses.js', 'dist/utils/provider-failure.js'], tui: ['index.js', 'index.d.ts', 'index.d.ts.map', 'profiles.js', 'profiles.d.ts', 'profiles.d.ts.map'].map(name => 'lib/types/dsh-adapter/oauth/' + name) };
   for (const [id, files] of Object.entries(code)) for (const path of files) {
     if (missingCode && id === 'pi' && path.endsWith('/provider-failure.js')) continue;
-    await file(join(roots[id], path), 'public compiled static markers: agent/self-heal subscribeProviderFailures reportCodexFailure retryPolicies convertMessages isThinkingPart retainThoughtSignature');
+    await file(join(roots[id], path), 'public compiled static markers: agent/self-heal subscribeProviderFailures reportCodexFailure retryPolicies');
   }
-  const sources = { tui: fallback ? roots.tui : join(repoRoot, 'tui-source'), antigravity: fallback ? roots.antigravity : join(repoRoot, 'ag-source'), pi: join(repoRoot, 'pi-source'), selfheal: join(repoRoot, 'selfheal-source'), resilience: join(repoRoot, 'resilience-source') };
-  const sourceFiles = { tui: ['src/dsh-adapter/oauth/index.ts', 'src/dsh-adapter/oauth/profiles.ts'], antigravity: ['src/index.ts', 'src/api.ts', 'src/failure.ts', 'src/failure-bridge.ts'], pi: ['packages/ai/src/index.ts', 'packages/ai/src/api/openai-codex-responses.ts'], selfheal: ['index.mjs', 'logic.mjs', 'sanitizer.mjs', 'persistence.mjs', 'state-schema.mjs', 'lib/index-v2-persistence.mjs', 'lib/index-v3-resilience.mjs', 'lib/index-v6-unified.mjs', 'lib/index-v6-unified.build.json', 'lib/index-v7-unified.mjs', 'lib/index-v7-unified.build.json'], resilience: ['index.mjs', 'policy.mjs', 'controller.mjs', 'main-driver.mjs', 'aux-driver.mjs', 'recovery-accounting.mjs', 'lib/index-v1-resilience.mjs', 'lib/index-v5-unified.mjs', 'lib/index-v5-unified.build.json', 'lib/index-v6-unified.mjs', 'lib/index-v6-unified.build.json'] };
+  const sources = { tui: fallback ? roots.tui : join(repoRoot, 'tui-source'), pi: join(repoRoot, 'pi-source'), selfheal: join(repoRoot, 'selfheal-source'), resilience: join(repoRoot, 'resilience-source') };
+  const sourceFiles = { tui: ['src/dsh-adapter/oauth/index.ts', 'src/dsh-adapter/oauth/profiles.ts'], pi: ['packages/ai/src/index.ts', 'packages/ai/src/api/openai-codex-responses.ts'], selfheal: ['index.mjs', 'logic.mjs', 'sanitizer.mjs', 'persistence.mjs', 'state-schema.mjs', 'lib/index-v2-persistence.mjs', 'lib/index-v3-resilience.mjs', 'lib/index-v6-unified.mjs', 'lib/index-v6-unified.build.json', 'lib/index-v7-unified.mjs', 'lib/index-v7-unified.build.json'], resilience: ['index.mjs', 'policy.mjs', 'controller.mjs', 'main-driver.mjs', 'aux-driver.mjs', 'recovery-accounting.mjs', 'lib/index-v1-resilience.mjs', 'lib/index-v5-unified.mjs', 'lib/index-v5-unified.build.json', 'lib/index-v6-unified.mjs', 'lib/index-v6-unified.build.json'] };
   for (const [id, paths] of Object.entries(sourceFiles)) for (const path of paths) await file(join(sources[id], path), 'public source assertPersistenceCompatible harness warning: llmRecoveryUnbounded');
   for (const path of ['plugins/common.mjs', 'tools/pi-ai-fork/provider-failure.ts', 'tools/pi-ai-fork/codex-failure-categories.mjs']) await file(join(repoRoot, path), 'public portable recipe');
   await file(join(repoRoot, '.dsh/auth.json'), 'DO_NOT_READ_PRIVATE_AUTH');
   await file(join(repoRoot, '.dumps/session.jsonl'), 'DO_NOT_READ_PRIVATE_HISTORY');
-  if (duplicatePi) await file(join(roots.antigravity, 'node_modules', packageNames.pi, 'package.json'), JSON.stringify({ name: packageNames.pi, version: '0.2.0-rc.2' }));
+  if (duplicatePi) await file(join(roots.adapter, 'node_modules', packageNames.pi, 'package.json'), JSON.stringify({ name: packageNames.pi, version: '0.2.0-rc.2' }));
   return { root, roots, runtimeRoot, repoRoot, sources };
 }
 
 test('public inventory reads selected metadata/code only and never executes package modules', async () => {
   const result = inventory(await fixture());
   assert.deepEqual(result.blockers, []);
-  assert.equal(Object.keys(result.packages).length, 11);
-  assert.equal(Object.keys(result.code).length, 23);
+  assert.equal(Object.keys(result.packages).length, 10);
+  assert.equal(Object.keys(result.code).length, 22);
   assert(Object.values(result.identity).every(peer => peer.shared));
   assert(Object.values(result.features).every(Boolean));
   const output = JSON.stringify(result);
@@ -90,7 +90,7 @@ test('source-build splits remain visible without inventing an installed-runtime 
   const comparison = compareInventories(result, inventory(await fixture()));
   assert.equal(comparison.sharedIdentity, true);
   assert.equal(comparison.allConsumerIdentity, false);
-  assert.deepEqual(comparison.sourceFallbackConsumers.host, ['tui', 'antigravity']);
+  assert.deepEqual(comparison.sourceFallbackConsumers.host, ['tui']);
   assert.match(comparison.qualification, /not activation/);
 });
 
@@ -128,18 +128,17 @@ test('missing observer output remains missing rather than treating a version pin
 
 test('generated comments/formatting differences are reported without blanket normalization', async () => {
   const input = await fixture(), host = inventory(input);
-  await file(join(input.roots.antigravity, 'lib/index.js'), '// different compiler path annotation\npublic compiled static markers');
+  await file(join(input.roots.pi, 'dist/index.js'), '// different compiler path annotation\npublic compiled static markers');
   const comparison = compareInventories(host, inventory(input));
   assert.equal(comparison.identicalVersions, true);
   assert.equal(comparison.exactPublicParity, false);
-  assert.deepEqual(comparison.codeDifferences.map(item => item.key), ['antigravity/lib/index.js']);
+  assert.deepEqual(comparison.codeDifferences.map(item => item.key), ['pi/dist/index.js']);
   assert.match(comparison.qualification, /explicit reviewed comparison/);
 });
 
 test('public-source fallback is labeled and cannot be presented as loaded profile evidence', async () => {
   const result = inventory(await fixture({ fallback: true }));
   assert.equal(result.packages.tui.origin, 'public-source-fallback');
-  assert.equal(result.packages.antigravity.origin, 'public-source-fallback');
   assert.match(result.qualification, /not activation/);
   assert.deepEqual(result.blockers, []);
 });

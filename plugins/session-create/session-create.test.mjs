@@ -147,7 +147,7 @@ test('new destination model drift after association denies submission without sa
     const result = await original(req); const workspace = f.ctx.workspaceRegistry.get(result.workspace.workspaceId); const attach = workspace.attachSession.bind(workspace);
     workspace.attachSession = async id => {
       await attach(id);
-      f.ctx.sessionProjections.snapshot = session => ({ values: { modelSelection: { next: session.header.id === f.caller.id ? null : { provider: 'changed', model: 'changed' } } } });
+      f.ctx.sessionProjections.getProjections = session => ({ values: { modelSelection: { next: session.header.id === f.caller.id ? null : { provider: 'changed', model: 'changed' } } } });
     };
     return result;
   };

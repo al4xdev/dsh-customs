@@ -19,11 +19,13 @@ export function profileFiles(repoRoot, { guardedTransport = false } = {}) {
   const root = resolve(repoRoot);
   const externalHost = process.env.DSH_COMPANION_HOST ?? 'dsh.tail37b3d7.ts.net:8443';
   const patch = [
-    ...['standard', 'minimal', 'ptc', 'cordis'].map(id => ({ id: `preset-${id}`, disabled: true })),
+    // Every preset the Web bundle declares; 0.3 added `chat` (dsh-web-app presets/chat.patch.yml), which
+    // would otherwise be a second selectable preset without the companion workspace guard.
+    ...['standard', 'minimal', 'ptc', 'cordis', 'chat'].map(id => ({ id: `preset-${id}`, disabled: true })),
     { id: 'agent-preset-registry', config: { default: 'companion' } },
-    { id: 'agent-default-model', config: { provider: 'openai-codex', model: 'gpt-6-sol', reasoningEffort: 'low' } },
+    { id: 'agent-default-model', config: { provider: 'deepseek-official', model: 'deepseek-flash', reasoningEffort: 'low' } },
     // Pure API model (owner decision 2026-10-16): no harness identity or persona lines;
-    // anything the owner wants the model to read lives visibly in AGENTS-Companion.md.
+    // anything the owner wants the model to read lives visibly in the workspace's AGENTS.md.
     { id: 'system-prompt', config: { includeHarnessIdentity: false, personaPrefix: '', personaSuffix: '' } },
     // Physical encoding is root-wide, not autodetected per file. The shared host root was verified as Zstd.
     // Restate root because Loader patches replace the entire config rather than merging it with the base.
@@ -42,14 +44,17 @@ export function profileFiles(repoRoot, { guardedTransport = false } = {}) {
     { id: 'session-title-llm', disabled: true },
     // No telemetry to DeepSeek (owner decision 2026-10-19): the dsh-base OTel row stays off.
     { id: 'session-telemetry-otel', disabled: true },
-    { id: 'web-runtime', config: { openBrowser: false, printUrl: false, surfaceContext: false, trustedHosts: [externalHost] } },
+    // Trusted authorities reach Connection from `--trusted-host` through webStartup (serviceFile); the
+    // web-runtime row has had no trustedHosts since 0.2.1 (guide v0.2.1-alpha.1/web-listener-trust-config).
+    { id: 'web-runtime', config: { openBrowser: false, printUrl: false, surfaceContext: false } },
     // Prepared migration only: default output and the active profile stay unchanged.
     // Loader replaces config wholesale, so retain the carrier's native gzip keys.
     ...(guardedTransport ? [
       { id: 'webserver', name: join(root, 'plugins/companion-transport/guarded-webserver.mjs'), inject: ['webStartup'], config: {
         host: '127.0.0.1', port: 3081, compression: 'gzip', compressionLevel: 1, compressionThresholdBytes: 1024
       } },
-      { id: 'connection', inject: ['webRuntime'], config: {
+      // 0.3 has no webRuntime service; a row injecting it would never start (same guide as above).
+      { id: 'connection', inject: ['webStartup'], config: {
         // Keep native attachment-envelope compatibility. The guarded HTTP/1
         // carrier enforces the smaller wire budget before invoking native handlers.
         trustedHosts: [externalHost]
@@ -66,8 +71,12 @@ export function profileFiles(repoRoot, { guardedTransport = false } = {}) {
         // the shared root survives a child project's nearest .git boundary.
         { id: 'skill-filesystem', name: '@deepseek-ai/dsh-skill-filesystem', config: { customSkillDirs: [join(COMPANION_WORKSPACE_ROOT, '.agents/skills')] } },
         { id: 'tool-skill', name: '@deepseek-ai/dsh-tool-skill' },
-        { id: 'companion-files', name: '@deepseek-ai/dsh-tool-fs' },
-        { id: 'agent-instructions', name: '@deepseek-ai/dsh-agent-instructions', config: { maxBytes: 65536, dshHome: join(homedir(), '.dsh/Companion') } },
+        // 0.3 tool-fs offers apply_patch whenever edit is on (dsh-tool-fs src/index.ts resolveConfig; guide
+        // v0.2.3-alpha.2). companion-workspace guards read/write/edit/read_image/list/bash only, so keep
+        // the 0.2 tool set rather than add an unguarded writer.
+        { id: 'companion-files', name: '@deepseek-ai/dsh-tool-fs', config: { applyPatch: false } },
+        // Owner decision 2026-12-15: Companion instructions live in the workspace's project AGENTS.md, read by 0.3 project discovery.
+        { id: 'agent-instructions', name: '@deepseek-ai/dsh-agent-instructions', config: { maxBytes: 65536 } },
         { id: 'companion-list', name: join(root, 'plugins/list/index.mjs') },
         { id: 'companion-bash', name: '@deepseek-ai/dsh-tool-bash', config: { enableRunInBackground: false, promoteOnTimeout: false } },
         { id: 'compaction', name: 'cordis:group', group: true, isolate: { compaction: true }, config: [{ id: 'compaction-basic', name: '@deepseek-ai/dsh-compaction-basic' }] }

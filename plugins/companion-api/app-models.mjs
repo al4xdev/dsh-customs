@@ -1,6 +1,6 @@
 // STAGED ONLY. Native Session selection remains the sole route/effort owner.
 import { resolveHost } from '../common.mjs';
-import { AGY_PROVIDER } from './agy-budget.mjs';
+import { rootOf } from './root.mjs';
 const { RemoteError } = await import(resolveHost('@deepseek-ai/dsh-typert-protocol'));
 const { symbols } = await import(resolveHost('@deepseek-ai/cordis'));
 // Public Cordis export canonicalizes only source identity, never private controller selection state.
@@ -55,7 +55,7 @@ export function appModelContracts(parseChoice, parseChoiceRequest) {
 
 /** Bound once to one real profile/source; invocation context is passed by the Remote Service, never by wire input. */
 export function createAppModelOperations(ctx, hooks) {
-  const profile = ctx.get('profileContext'), profileName = profile?.name, directory = profile?.dir, root = ctx.root;
+  const profile = ctx.get('profileContext'), profileName = profile?.name, directory = profile?.dir, root = rootOf(ctx);
   const ownerFiber = ctx.fiber, rootFiber = root?.fiber, ownerUid = ownerFiber?.uid, rootUid = rootFiber?.uid;
   let source, invalidOwner = false;
   const keys = ['connection', 'agents', 'sessions', 'sessionController', 'typertGateway', 'agentDefaultModel', 'llm', 'settings', 'configEditor', 'sessionQuery'];
@@ -64,41 +64,40 @@ export function createAppModelOperations(ctx, hooks) {
   const sameFiber = (fiber, uid) => !!fiber && validUid(uid) && fiber.uid === uid;
   const serviceFiber = value => original(value)?.ctx?.fiber;
   const serviceAlive = fiber => fiber === undefined || sameFiber(fiber, fiber?.uid);
+  // DSH 0.3 has no single Connection operator Peer: Token admits one owner Peer per browser login or
+  // /connect credential (dsh-host-authentication-token src/index.ts), and owner-only Remote methods
+  // check the caller's principal and liveness (dsh-client-remote-connection requireOwner,
+  // dsh-api-gateway dispatchRpc). Each call is authenticated that way; no Peer is latched.
+  const ownerPeer = peer => peer?.principal?.kind === 'owner' && peer.signal?.aborted === false &&
+    rootOf(peer.ctx) === root && validUid(peer.ctx?.fiber?.uid);
   function ownerChanged() {
     // A failed caller or missing capability before first authenticated binding must not poison this owner.
     if (source) invalidOwner = true;
     throw appModelError('model-source-changed');
   }
   function boundary(invocationCtx) {
-    if (invocationCtx?.root !== root) throw appModelError('model-source-changed');
-    const peer = invocationCtx.invocation?.peer, operator = root?.get('connection')?.operator;
+    if (!root || rootOf(invocationCtx) !== root) throw appModelError('model-source-changed');
+    const peer = invocationCtx.invocation?.peer;
     // Authenticate independently of the owner's mutable service aliases before latching any owner failure.
-    if (!peer || peer.ctx?.root !== root ||
-      (peer !== operator && (!source || peer !== source.peer || peer.ctx !== source.peerCtx))) throw appModelError('model-operator-required');
-    if (!validUid(peer.ctx?.fiber?.uid)) {
-      if (source && peer === source.peer && peer.ctx === source.peerCtx) ownerChanged();
-      throw appModelError('model-operator-required');
-    }
+    if (!ownerPeer(peer)) throw appModelError('model-operator-required');
     if (invocationCtx.get('profileContext') !== ctx.get('profileContext')) throw appModelError('model-source-changed');
     if (invalidOwner) throw appModelError('model-source-changed');
-    if (!root || ctx.root !== root || ctx.fiber !== ownerFiber || root.fiber !== rootFiber ||
+    if (rootOf(ctx) !== root || ctx.fiber !== ownerFiber || root.fiber !== rootFiber ||
       !sameFiber(ownerFiber, ownerUid) || !sameFiber(rootFiber, rootUid) ||
       profileName !== 'companion' || typeof directory !== 'string' || !directory.startsWith('/') || ctx.get('profileContext') !== profile ||
       profile?.name !== profileName || profile?.dir !== directory) ownerChanged();
     const values = Object.fromEntries(keys.map(key => [key, ctx.get(key)]));
     if (keys.some(key => !values[key] || original(root.get(key)) !== original(values[key]))) ownerChanged();
-    if (source && (keys.some(key => original(values[key]) !== source.identities[key] ||
-      serviceFiber(values[key]) !== source.fibers[key] || (source.fibers[key] !== undefined && !sameFiber(source.fibers[key], source.uids[key]))) ||
-      peer !== source.peer || peer.ctx !== source.peerCtx || peer.ctx.fiber !== source.peerFiber || !sameFiber(source.peerFiber, source.peerUid))) ownerChanged();
+    if (source && keys.some(key => original(values[key]) !== source.identities[key] ||
+      serviceFiber(values[key]) !== source.fibers[key] || (source.fibers[key] !== undefined && !sameFiber(source.fibers[key], source.uids[key])))) ownerChanged();
     if (keys.some(key => !serviceAlive(serviceFiber(values[key])))) ownerChanged();
     // Caller-scoped aliases are refusal-only: a foreign invoker must never invalidate the legitimate owner.
-    if (!values.connection?.operator || peer !== values.connection.operator || invocationCtx.get('connection')?.operator !== peer) throw appModelError('model-operator-required');
     if (keys.some(key => original(invocationCtx.get(key)) !== original(values[key]))) throw appModelError('model-source-changed');
     if (!source) source = { ...values, identities: Object.fromEntries(keys.map(key => [key, original(values[key])])),
       fibers: Object.fromEntries(keys.map(key => [key, serviceFiber(values[key])])),
-      uids: Object.fromEntries(keys.map(key => [key, serviceFiber(values[key])?.uid])),
-      peer, peerCtx: peer.ctx, peerFiber: peer.ctx.fiber, peerUid: peer.ctx.fiber.uid };
-    return source;
+      uids: Object.fromEntries(keys.map(key => [key, serviceFiber(values[key])?.uid])) };
+    // The calling owner Peer travels with this call only; nested Session calls speak for it.
+    return { ...source, peer };
   }
   function ownedHeader(header) {
     return header?.agentPreset === 'companion' && !header.isSeeded && header.origin !== 'subagent' && header.parentSession === undefined &&
@@ -106,12 +105,15 @@ export function createAppModelOperations(ctx, hooks) {
   }
   function live(agent, expected, owner) {
     return agent && ownedHeader(agent.session?.header) && agent.id === expected.sessionId && agent.session.header.id === agent.id &&
-      agent.session.header.createdAt === expected.createdAt && owner.agents.get(agent.id) === agent && owner.sessions.get(agent.id) === agent.session && owner.agents.roots().includes(agent);
+      agent.session.header.createdAt === expected.createdAt && owner.agents.get(agent.id) === agent && owner.sessions.get(agent.id) === agent.session &&
+      // 0.3 removed AgentRegistry.roots() (upgrade guide v0.2.1-rc.3/subagent-runtime-ownership): live Agents
+      // are listed by list(); ownedHeader already excludes delegated (subagent) and side Sessions.
+      owner.agents.list().includes(agent);
   }
   const dto = (current, applied, failed) => hooks.contracts.output({ version: 1, profile: 'companion', current, scope: 'all-companion-conversations', applied, failed, cold: 'on-next-user-send' });
   async function local(choice, signal) {
-    if (choice.provider !== 'strata-local' && choice.provider !== AGY_PROVIDER) return;
-    // Local identity and AGY request budget must be admissible before saving a global intent.
+    if (choice.provider !== 'strata-local') return;
+    // Local identity must be admissible before saving a global intent.
     if (typeof hooks.policy?.assertLocalModel !== 'function') throw appModelError('model-unavailable');
     try { await hooks.policy.assertLocalModel(choice, signal, ctx.get('llm')); } catch { throw appModelError('model-unavailable'); }
   }
@@ -151,7 +153,7 @@ export function createAppModelOperations(ctx, hooks) {
       await local(normalized, signal);
       boundary(invocationCtx);
       if (!same(hooks.current(), request.expectedCurrent)) throw appModelError('model-default-conflict');
-      const targets = owner.agents.roots().filter(agent => ownedHeader(agent.session?.header)).map(agent => ({ agent,
+      const targets = owner.agents.list().filter(agent => ownedHeader(agent.session?.header)).map(agent => ({ agent,
         expected: { sessionId: identity(agent.id), createdAt: agent.session.header.createdAt } }));
       if (targets.length > APP_MODEL_MAX_ROOTS) throw appModelError('model-catalog-limit');
       if (targets.some(({ agent, expected }) => !live(agent, expected, owner))) throw appModelError('model-source-changed');

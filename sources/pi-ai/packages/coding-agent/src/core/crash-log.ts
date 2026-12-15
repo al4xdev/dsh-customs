@@ -2,11 +2,13 @@ import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { getAgentDir, VERSION } from "../config.ts";
 import type { Extension } from "./extensions/types.ts";
+import { isSyntheticPath } from "./source-info.ts";
 
 export interface CrashRecord {
 	timestamp: string;
 	version: string;
-	kind: "uncaught_exception" | "fatal_error";
+	/** `terminal_lost`: pi exited because its terminal went away. Not a pi bug; recorded so the next start can say why pi disappeared. */
+	kind: "uncaught_exception" | "fatal_error" | "terminal_lost";
 	message: string;
 	stack: string | null;
 	sessionFile: string | null;
@@ -51,7 +53,7 @@ function normalizeStackPath(value: string): string {
 
 function stackContainsPath(stack: string, targetPath: string, includeDescendants: boolean): boolean {
 	const target = normalizeStackPath(targetPath);
-	if (!target || target.startsWith("<")) return false;
+	if (!target || isSyntheticPath(target)) return false;
 	const caseInsensitive = /^[a-z]:\//iu.test(target);
 	const haystack = caseInsensitive ? stack.toLowerCase() : stack;
 	const needle = caseInsensitive ? target.toLowerCase() : target;

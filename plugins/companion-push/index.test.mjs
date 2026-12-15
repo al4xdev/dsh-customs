@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { CompanionGoalPushService, contribution, parseGoalPushRequest } from './index.mjs';
-import { fixture } from './test-fixture.mjs';
+import { fixture, sdk } from './test-fixture.mjs';
 
 test('strict additive public Typert contribution declares only three non-model methods', () => {
   const c = contribution();
@@ -19,14 +19,24 @@ test('strict additive public Typert contribution declares only three non-model m
 });
 
 test('public service refuses no invocation, wrong method/service/namespace and fake peer before source dispatch', async () => {
-  let calls = 0;
-  const peer = {}, source = { dispatch: async () => { calls++; } };
-  const base = { service: 'companionGoalPush', request: { namespace: 'goalPush', method: 'register' }, peer };
-  for (const invocation of [undefined, { ...base, service: 'goals' }, { ...base, request: { namespace: 'goals', method: 'register' } },
-    { ...base, request: { namespace: 'goalPush', method: 'status' } }, { ...base, peer: {} }]) {
-    await assert.rejects(CompanionGoalPushService.prototype.invokePush.call({ ctx: { invocation, connection: { operator: peer } }, source }, 'register', {}, undefined), error => error.code === 'goalPush/operator-required');
-  }
-  assert.equal(calls, 0);
+  // DSH 0.3: no Connection operator to compare with; the invocation must carry a genuine live owner Peer of
+  // this root (actual SDK Peer, dsh-client-connection/src/peer.ts), and the base case must reach the source.
+  const [{ Context }, { Peer }] = await Promise.all([sdk('cordis'), sdk('dsh-client-connection')]);
+  const root = new Context(), other = new Context();
+  try {
+    let calls = 0;
+    const peer = new Peer(root, { principal: { kind: 'owner' } }), source = { dispatch: async () => { calls++; return { ok: true, value: 'own-dispatched' }; } };
+    const base = { service: 'companionGoalPush', request: { namespace: 'goalPush', method: 'register' }, peer };
+    const invoke = invocation => CompanionGoalPushService.prototype.invokePush.call({ ctx: { invocation, [Context.root]: root }, source }, 'register', {}, undefined);
+    for (const invocation of [undefined, { ...base, service: 'goals' }, { ...base, request: { namespace: 'goals', method: 'register' } },
+      { ...base, request: { namespace: 'goalPush', method: 'status' } }, { ...base, peer: {} }, { ...base, peer: { ...peer } },
+      { ...base, peer: new Peer(root, { principal: { kind: 'share-viewer' } }) }, { ...base, peer: new Peer(other, { principal: { kind: 'owner' } }) }]) {
+      await assert.rejects(invoke(invocation), error => error.code === 'goalPush/operator-required');
+    }
+    assert.equal(calls, 0);
+    assert.equal(await invoke(base), 'own-dispatched'); assert.equal(calls, 1);
+    await peer.dispose(); await assert.rejects(invoke(base), error => error.code === 'goalPush/operator-required'); assert.equal(calls, 1);
+  } finally { await root.fiber.dispose(); await other.fiber.dispose(); }
 });
 
 test('strict declared codecs reject extra caller claims and private response fields', async () => {

@@ -44,10 +44,6 @@ try {
       },
     },
     {
-      name: 'gemini', model: process.env.GRAMMAR_GEMINI_MODEL ?? 'google-antigravity/gemini-4-hydrogen-low',
-      mount: async () => ctx.plugin(await load('@deepseek-ai/dsh-llm-pi-ai-antigravity'), {}),
-    },
-    {
       name: 'local', model: process.env.GRAMMAR_LOCAL_MODEL,
       async mount() {
         const plugin = await load('@deepseek-ai/dsh-llm-llamacpp');
@@ -104,7 +100,7 @@ try {
 } finally {
   await ctx?.fiber.dispose();
   report.finishedAt = new Date().toISOString();
-  report.passed = report.results.length === 9 && report.results.every((result) => result.passed);
+  report.passed = report.results.length === 6 && report.results.every((result) => result.passed);
   await mkdir(resolve(reportPath, '..'), { recursive: true });
   await writeFile(reportPath, `${JSON.stringify(report, null, 2)}\n`, { mode: 0o600 });
   console.log(`Report: ${reportPath}`);

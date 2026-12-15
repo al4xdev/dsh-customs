@@ -3,7 +3,7 @@ import { createRequire } from 'node:module';
 import { homedir } from 'node:os';
 import { isAbsolute, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { QUOTA_CODE, RECOVERY_CODES, resolveConfig } from '../../plugins/llm-resilience/policy.mjs';
+import { RECOVERY_CODES, resolveConfig } from '../../plugins/llm-resilience/policy.mjs';
 import { profileRelative } from '../profile-paths.mjs';
 
 // Match existing repository tooling's dependency resolution without importing a
@@ -27,10 +27,6 @@ export const LEGACY_RESILIENCE_MODULES = Object.freeze({
   'alex-llm-resilience': Object.freeze(['index.mjs', 'lib/index-v2-unified.mjs', 'lib/index-v3-unified.mjs', 'lib/index-v4-unified.mjs', 'lib/index-v5-unified.mjs'].map(name => `llm-resilience/${name}`)),
   'alex-agent-self-heal': Object.freeze(['index-v2-persistence.mjs', 'index-v3-resilience.mjs', 'index-v4-unified.mjs', 'index-v5-unified.mjs', 'index-v6-unified.mjs'].map(name => `agent-self-heal/lib/${name}`)),
 });
-// Shared comment for an enabled AGY reset row. The superseded note (from the
-// 60-minute contract) is replaced in place rather than left contradicting it.
-export const QUOTA_NOTE = '# Harness recovery: provider reset hints are waited up to the shared 24h provider-wait cap; larger minimums suspend.';
-const LEGACY_QUOTA_NOTES = Object.freeze(['# Harness recovery: reset hints never extend the shared cap (at most 60min); larger minimums suspend.']);
 export class ProfileMigrationError extends Error {
   constructor(code, path) { super(`Resilience profile migration refused: ${code} at ${path}`); this.name = 'ProfileMigrationError'; this.code = code; this.path = path; }
 }
@@ -61,7 +57,7 @@ function exactKeys(value, allowed, path) { for (const key of Object.keys(value))
 /** Convert only explicit source fields. Never read or compare resolved native
  * defaults: omitted fields deliberately inherit the new central authority.
  */
-function providerPatch(node, provider, path) {
+function providerPatch(node, path) {
   const policy = plain(mapping(node, path), path);
   exactKeys(policy, ['mode', 'maxRetries', 'retryableCodes', 'backoff'], path);
   if (policy.mode !== undefined && policy.mode !== 'normal') refuse('unsupported-explicit-mode', `${path}.mode`);
@@ -74,11 +70,8 @@ function providerPatch(node, provider, path) {
   }
   if (own(policy, 'retryableCodes')) {
     if (!Array.isArray(policy.retryableCodes)) refuse('unsupported-explicit-codes', path);
-    const allowed = [...RECOVERY_CODES, ...(provider === 'google-antigravity' ? [QUOTA_CODE] : [])];
-    if (policy.retryableCodes.some(code => !allowed.includes(code))) refuse('unsupported-explicit-codes', path);
-    // Keep the native source policy untouched: its captured AGY code remains
-    // the sole quota opt-in. Quota admission still uses the shared authority.
-    patch.retryableCodes = policy.retryableCodes.filter(code => code !== QUOTA_CODE);
+    if (policy.retryableCodes.some(code => !RECOVERY_CODES.includes(code))) refuse('unsupported-explicit-codes', path);
+    patch.retryableCodes = [...policy.retryableCodes];
   }
   // Validate the merged result only after the existing central base is known;
   // a sparse cap can be valid under an explicitly shorter global base.
@@ -101,10 +94,7 @@ export function migrateResilienceProfile(sourceText, { repoRoot, profile, profil
   if (profileDir !== undefined && (typeof profileDir !== 'string' || !isAbsolute(profileDir))) throw new TypeError('profileDir must be absolute');
   if (!RESILIENCE_PROFILES.includes(profile)) refuse('unsupported-profile', 'profile');
   const root = resolve(repoRoot);
-  const paths = {
-    ...Object.fromEntries(Object.entries(RESILIENCE_MODULES).map(([id, module]) => [id, join(root, 'plugins', module)])),
-    'antigravity-quota-retry': join(root, 'plugins/antigravity-quota-retry/index.mjs'),
-  };
+  const paths = Object.fromEntries(Object.entries(RESILIENCE_MODULES).map(([id, module]) => [id, join(root, 'plugins', module)]));
   const acceptedPaths = Object.fromEntries(Object.entries(paths).map(([id, module]) => [id, [module,
     ...(LEGACY_RESILIENCE_MODULES[id] ?? []).map(legacy => join(root, 'plugins', legacy)),
   ].flatMap(path => [path, pathToFileURL(path).href, ...(profileDir ? [profileRelative(profileDir, path)] : [])])]));
@@ -144,13 +134,13 @@ export function migrateResilienceProfile(sourceText, { repoRoot, profile, profil
       pending.values[key] = value;
     }
   }
-  function record(node, location, carrier, sequence) {
+  function record(node, location, carrier) {
     mapping(node, location);
     const idNode = child(node, 'id');
     if (idNode && (!YAML.isScalar(idNode) || typeof idNode.value !== 'string' || idNode.tag || idNode.anchor)) refuse('nonliteral-loader-id', location);
     const id = idNode?.value;
     const name = child(node, 'name')?.value;
-    const row = { node, id, location, carrier, sequence };
+    const row = { node, id, location, carrier };
     rows.push(row);
     if (own(paths, id) || id === 'llm-retry') {
       if (seen.has(id)) refuse('duplicate-owned-id', id);
@@ -159,9 +149,9 @@ export function migrateResilienceProfile(sourceText, { repoRoot, profile, profil
       if (id === 'llm-retry' && carrier) refuse('inserted-native-engine-needs-review', location);
     }
     const otherOwnedModule = ownedModuleIds.get(name);
-    if (otherOwnedModule && !['alex-llm-resilience', 'antigravity-quota-retry'].includes(otherOwnedModule) && id !== otherOwnedModule) refuse('foreign-owned-plugin-id', location);
-    if (name === '@deepseek-ai/dsh-llm-retry' || (typeof name === 'string' && /\/(?:llm-resilience\/(?:index|lib\/index-v[2-6]-unified)|antigravity-quota-retry\/index)\.mjs$/.test(name))) {
-      const expected = name === '@deepseek-ai/dsh-llm-retry' ? 'llm-retry' : /\/llm-resilience\//.test(name) ? 'alex-llm-resilience' : 'antigravity-quota-retry';
+    if (otherOwnedModule && otherOwnedModule !== 'alex-llm-resilience' && id !== otherOwnedModule) refuse('foreign-owned-plugin-id', location);
+    if (name === '@deepseek-ai/dsh-llm-retry' || (typeof name === 'string' && /\/llm-resilience\/(?:index|lib\/index-v[2-6]-unified)\.mjs$/.test(name))) {
+      const expected = name === '@deepseek-ai/dsh-llm-retry' ? 'llm-retry' : 'alex-llm-resilience';
       if (id !== expected) refuse('foreign-retry-engine-id', location);
     }
   }
@@ -170,7 +160,7 @@ export function migrateResilienceProfile(sourceText, { repoRoot, profile, profil
     const insert = child(node, 'insert');
     if (insert) {
       if (!YAML.isSeq(insert) || insert.anchor || insert.tag) refuse('indirect-insert-list', `[${index}].insert`);
-      for (const [ordinal, entry] of insert.items.entries()) record(entry, `[${index}].insert[${ordinal}]`, node, insert);
+      for (const [ordinal, entry] of insert.items.entries()) record(entry, `[${index}].insert[${ordinal}]`, node);
     } else record(node, `[${index}]`);
   }
   // Nested preset-owned copies cannot satisfy the global installation contract.
@@ -193,12 +183,6 @@ export function migrateResilienceProfile(sourceText, { repoRoot, profile, profil
     if (entry.disabled !== undefined && entry.disabled !== false) refuse('owned-plugin-disabled', row.location);
     if (!acceptedPaths[id].includes(entry.name)) refuse('foreign-owned-module', `${row.location}.name`);
     if (id === 'alex-codex-transient-close' && entry.config !== undefined && (!entry.config || typeof entry.config !== 'object' || Object.keys(entry.config).length)) refuse('foreign-bridge-config', row.location);
-    if (id === 'antigravity-quota-retry') {
-      const config = entry.config ?? {};
-      if (!config || typeof config !== 'object' || Array.isArray(config)) refuse('foreign-fork-config', row.location);
-      exactKeys(config, ['maxQuotaWaitMs'], row.location);
-      if (config.maxQuotaWaitMs !== undefined && config.maxQuotaWaitMs !== 86400000) refuse('custom-quota-cap-needs-review', row.location);
-    }
   }
   const migrated = Object.create(null);
   function remember(provider, patch, path) {
@@ -220,42 +204,18 @@ export function migrateResilienceProfile(sourceText, { repoRoot, profile, profil
     removePair(row.node, configPair, `${row.location}.config`, 'remove-empty-managed-policy-config');
   }
   for (const row of rows) {
-    if (!['dsh-tui-auth', 'llm-pi-ai-antigravity'].includes(row.id)) continue;
+    if (row.id !== 'dsh-tui-auth') continue;
     const config = child(row.node, 'config');
     if (!config) continue;
     mapping(config, `${row.location}.config`);
-    if (row.id === 'dsh-tui-auth') {
-      const policies = child(config, 'retryPolicies');
-      if (!policies) continue;
-      processedPolicies.add(policies);
-      mapping(policies, `${row.location}.config.retryPolicies`);
-      for (const pair of policies.items) {
-        const provider = plain(pair.key, row.location), path = `${row.location}.config.retryPolicies.${provider}`;
-        if (provider === 'openai-codex' && isKnownBaseline(pair.value, path)) removePolicy(row, config, policies, pair, path);
-        else remember(provider, providerPatch(pair.value, provider, path), path);
-      }
-    } else {
-      const quota = child(config, 'quotaResetRetry');
-      if (YAML.isMap(quota) && !quota.tag && !quota.anchor && child(quota, 'enabled')?.value === true && child(quota, 'maxWaitMs')?.value === 86400000 && !sourceText.includes(QUOTA_NOTE)) {
-        let replaced = false;
-        for (const legacy of LEGACY_QUOTA_NOTES) {
-          const at = sourceText.indexOf(legacy);
-          // Only an exact whole comment line is rewritten; anything else is left alone.
-          if (at < 0 || lineStart(at) !== at || !/^\r?\n/.test(sourceText.slice(at + legacy.length))) continue;
-          edit(at, at + legacy.length, QUOTA_NOTE, `${row.location}.quotaResetRetry`, 'clarify-shared-quota-cap');
-          replaced = true; break;
-        }
-        if (!replaced) {
-          const start = lineStart(row.node.range[0]);
-          edit(start, start, QUOTA_NOTE + newline, `${row.location}.quotaResetRetry`, 'clarify-shared-quota-cap');
-        }
-      }
-      const pair = pairOf(config, 'retryPolicy');
-      if (!pair) continue;
-      processedPolicies.add(pair.value);
-      const path = `${row.location}.config.retryPolicy`;
-      if (isKnownBaseline(pair.value, path)) removePolicy(row, config, config, pair, path);
-      else remember('google-antigravity', providerPatch(pair.value, 'google-antigravity', path), path);
+    const policies = child(config, 'retryPolicies');
+    if (!policies) continue;
+    processedPolicies.add(policies);
+    mapping(policies, `${row.location}.config.retryPolicies`);
+    for (const pair of policies.items) {
+      const provider = plain(pair.key, row.location), path = `${row.location}.config.retryPolicies.${provider}`;
+      if (provider === 'openai-codex' && isKnownBaseline(pair.value, path)) removePolicy(row, config, policies, pair, path);
+      else remember(provider, providerPatch(pair.value, path), path);
     }
   }
   scan(doc.contents, 'document');
@@ -297,14 +257,6 @@ export function migrateResilienceProfile(sourceText, { repoRoot, profile, profil
         else queueAppend(providersNode, { [provider]: patch }, 'providers', 'add-explicit-provider-exception');
       }
     }
-  }
-  const fork = seen.get('antigravity-quota-retry');
-  if (fork) {
-    if (fork.sequence.flow) refuse('flow-fork-removal-needs-review', fork.location);
-    if (fork.sequence.items.length === 1) {
-      if (fork.carrier.items.length !== 1) refuse('custom-insert-carrier-needs-review', fork.location);
-      removeNode(fork.carrier, fork.location, 'replace-legacy-retry-engine');
-    } else removeNode(fork.node, fork.location, 'remove-legacy-retry-engine');
   }
   const native = seen.get('llm-retry');
   if (native) {

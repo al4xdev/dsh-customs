@@ -4,6 +4,11 @@ import { isDeepStrictEqual } from 'node:util';
 import { envelope, eventId, fields, generation, LEASE_MS, MAX_ATTEMPTS, MAX_DEVICES, MAX_EVENTS, METHODS, publicConfig, refuse, uuid, validPayload, validRegistration } from './contracts.mjs';
 import { PrivateStore } from './store.mjs';
 import { createFcmSender } from './sender.mjs';
+import { isOwnerPeer } from '../../android/companion/backend-native-goals/source.mjs';
+
+// DSH 0.3 (Cordis 4.0.0-rc.12) removed `ctx.root` for `ctx[Context.root]`, keyed by this global symbol
+// (dsh/docs/upgrade-guide/v0.2.2-rc.2/cordis-root-and-intercept-metadata).
+const ROOT = Symbol.for('cordis.root');
 
 export const matchesGoalPush = endpoint => METHODS.includes(endpoint);
 /** UNUSED factory. Only Parent's eventual scoped public Gateway contribution may expose dispatch.
@@ -12,10 +17,13 @@ export const matchesGoalPush = endpoint => METHODS.includes(endpoint);
 export function createGoalPush(ctx, helpers = {}, config = {}) {
   const { scopeOf, scopeChainOf, foldGoal, ownsSession, identityOf = value => value, now = Date.now } = helpers;
   const profile = ctx.get('profileContext'), connection = ctx.get('connection');
-  const directory = profile?.dir;
-  const operator = connection?.operator;
+  const directory = profile?.dir, root = ctx[ROOT];
+  // 0.3 Connection has no single `operator` (guide v0.2.2-rc.2/connection-page-peer). Callers bring their own
+  // owner Peer (checked per call, see isOwnerPeer); the background outbox, which has no caller, proves
+  // ownership with Connection's in-process owner Peer `browserPeer` (dsh-client-connection/src/rpc-host.ts).
+  const hostPeer = connection?.browserPeer;
   const scope = typeof scopeOf === 'function' ? scopeOf(ctx) : undefined;
-  if (profile?.name !== 'companion' || !isAbsolute(profile?.dir ?? '') || !scope || !connection?.operator) refuse('scope-unavailable');
+  if (profile?.name !== 'companion' || !isAbsolute(profile?.dir ?? '') || !scope || !root || !hostPeer) refuse('scope-unavailable');
   const captured = { agents: ctx.get('agents'), goals: ctx.get('goals'), presets: ctx.get('agentPresets') };
   const p = publicConfig(config);
   const enabled = config.enabled === true;
@@ -29,16 +37,16 @@ export function createGoalPush(ctx, helpers = {}, config = {}) {
     catch (error) { storeError = ['goalPush/store-locked', 'goalPush/store-lock-orphaned'].includes(error?.code) ? error.code.slice('goalPush/'.length) : 'store-unavailable'; }
   }
   const contextCurrent = () => !closed && ctx.get('profileContext') === profile && profile.name === 'companion' && profile.dir === directory &&
-    identityOf(ctx.get('connection')) === identityOf(connection) && connection.operator === operator && !operator.ctx?.fiber?.isDisposed &&
+    identityOf(ctx.get('connection')) === identityOf(connection) && connection.browserPeer === hostPeer && hostPeer.signal?.aborted === false &&
     typeof scopeOf === 'function' && scopeOf(ctx) === scope &&
     identityOf(ctx.get('agents')) === identityOf(captured.agents) && identityOf(ctx.get('goals')) === identityOf(captured.goals) &&
     identityOf(ctx.get('agentPresets')) === identityOf(captured.presets);
   const ready = () => contextCurrent() && enabled && !!p && !!store && !store.closed && !storeError && sender.ready() && typeof ownsSession === 'function';
   function human(peer) {
-    if (!contextCurrent() || peer !== connection.operator || !peer?.ctx || peer.ctx.fiber?.isDisposed) refuse('operator-required');
+    if (!contextCurrent() || ctx[ROOT] !== root || !isOwnerPeer(peer, root, scopeOf)) refuse('operator-required');
   }
-  const owned = sessionId => {
-    try { return contextCurrent() && ownsSession(sessionId, connection.operator) === true; } catch { return false; }
+  const owned = (sessionId, peer = hostPeer) => {
+    try { return contextCurrent() && ownsSession(sessionId, peer) === true; } catch { return false; }
   };
   // Lifetime limits are never evicted (that would forget delivered IDs), so a
   // full ledger must show in status instead of a misleading "ready".
@@ -63,7 +71,7 @@ export function createGoalPush(ctx, helpers = {}, config = {}) {
     if (!validRegistration(raw)) refuse('invalid-request');
     if (capacity(raw.deviceId) === 'event-limit') refuse('event-limit');
     if (raw.configDigest !== p.configDigest) refuse('config-mismatch');
-    if (!raw.sessionIds.every(owned)) refuse('not-owned');
+    if (!raw.sessionIds.every(id => owned(id, peer))) refuse('not-owned');
     const requestedSessions = [...raw.sessionIds].sort();
     return store.change(state => {
       let device = state.devices.find(d => d.deviceId === raw.deviceId);
@@ -105,7 +113,7 @@ export function createGoalPush(ctx, helpers = {}, config = {}) {
     if (raw.version !== 1 || !uuid(raw.deviceId) || !generation(raw.authGeneration)) refuse('invalid-request');
     const device = store?.read().devices.find(d => d.deviceId === raw.deviceId);
     return { ...status(raw.deviceId), receipt: ready() && device?.active && device.generation === raw.authGeneration &&
-      device.receipt.configDigest === p.configDigest && device.receipt.expiresAt > now() && device.receipt.sessionIds.every(owned) ? structuredClone(device.receipt) : null };
+      device.receipt.configDigest === p.configDigest && device.receipt.expiresAt > now() && device.receipt.sessionIds.every(id => owned(id, peer)) ? structuredClone(device.receipt) : null };
   }
   async function dispatch(endpoint, payload, signal, peer) {
     try {
@@ -170,7 +178,9 @@ export function createGoalPush(ctx, helpers = {}, config = {}) {
   function onGoalChanged({ agent, change } = {}) {
     try {
       if (!ready() || typeof foldGoal !== 'function' || typeof scopeChainOf !== 'function' || !owned(agent?.id) ||
-          captured.agents.get(agent.id) !== agent || !captured.agents.roots().includes(agent) ||
+          // 0.3 removed AgentRegistry.roots(); list() plus the `origin === undefined` header check below
+          // select the same ordinary live Agents (guide v0.2.1-rc.3/subagent-runtime-ownership).
+          captured.agents.get(agent.id) !== agent || !captured.agents.list().includes(agent) ||
           agent.session.id !== agent.id || agent.session.header.id !== agent.id || agent.session.header.agentPreset !== 'companion' ||
           agent.session.header.origin !== undefined || agent.session.header.isSeeded !== false || captured.presets.composedPreset(agent.ctx) !== 'companion' ||
           !scopeChainOf(scopeOf(agent.ctx)).includes(scope) || change?.operation !== 'complete' || change.goal?.phase !== 'complete') return false;

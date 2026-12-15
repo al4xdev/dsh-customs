@@ -195,7 +195,8 @@ test('installed SDK-produced native zstd layout is readable through file control
   const [{ Context }, session, persistence] = await Promise.all([load('cordis'), load('dsh-session'), load('dsh-session-persistence-jsonl')]);
   const f = await fixture(t), ctx = new Context();
   try {
-    await ctx.plugin(session.default); await ctx.plugin(persistence.default, { root: f.root, compression: 'zstd' });
+    // DSH 0.3: the JSONL backend is a module plugin (no default class) and needs no session store.
+    await ctx.plugin(persistence, { root: f.root, compression: 'zstd' });
     const writer = await ctx.sessionPersistence.create({ id: session.SessionId('native-main'), version: session.SESSION_FORMAT_VERSION, createdAt: 1, cwd: '/test', isSeeded: false });
     await writer.append([user(0, 'native SDK question')]); await writer.flush(); await writer.close();
     const list = await f.execute({ operation: 'list' });

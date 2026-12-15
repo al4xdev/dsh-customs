@@ -7,7 +7,7 @@ import { DEFAULT_POLICY } from '../../plugins/llm-resilience/policy.mjs';
 test('profile manifest uses ordered base and TUI bundles without provider secrets', () => {
   const pkg = profilePackage();
   assert.deepEqual(pkg.dsh.profile.bundles, ['@deepseek-ai/dsh-base', '@deepseek-harness-tui/dsh-tui']);
-  assert.equal(pkg.dependencies['@deepseek-ai/dsh-base'], '0.2.0-rc.2');
+  assert.equal(pkg.dependencies['@deepseek-ai/dsh-base'], '0.3.0-rc.1');
   assertPublicSeed(pkg);
 });
 
@@ -31,7 +31,7 @@ test('preset wrappers preserve public filtered YAML via include and leave minima
   assert.match(candidate, /id: llm-retry\n  disabled: true/);
   assert.match(candidate, /agent-self-heal\/lib\/index-v7-unified\.mjs/);
   assert.match(candidate, /llm-resilience\/lib\/index-v6-unified\.mjs/);
-  assert.doesNotMatch(candidate, /retryPolicies|maxRetries|maxDelayMs|antigravity-quota-retry/);
+  assert.doesNotMatch(candidate, /retryPolicies|maxRetries|maxDelayMs/);
   assert.equal(DEFAULT_POLICY.maxRetries, Number.MAX_SAFE_INTEGER, 'contract 3: no default retry count limit');
   assert.equal(DEFAULT_POLICY.initialDelayMs, 7031.25);
   assert.equal(DEFAULT_POLICY.maxDelayMs, 3600000);

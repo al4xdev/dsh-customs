@@ -188,6 +188,15 @@ test('append while streaming is rejected by post-read signature check', async t 
   finally { clearInterval(timer); await writer.close(); }
 });
 
+test('0.3 side conversations are kept out of main like subagents; rewind children stay main', async t => {
+  const { root, log } = await fixture(t);
+  await log('side', { origin: 'side', delegationDepth: 0, parentSession: 'main' });
+  await log('rewind', { origin: 'rewind', delegationDepth: 0, parentSession: 'archived' });
+  const catalog = createFileCatalog({ root });
+  const rows = await Promise.all((await catalog.discover()).candidates.map(candidate => catalog.describe(candidate)));
+  assert.deepEqual(Object.fromEntries(rows.map(row => [row.header.id, row.classification])), { side: 'side', rewind: 'main' });
+});
+
 test('factory rejects relative roots and invalid options', () => {
   assert.throws(() => createFileCatalog({ root: '.' }), code('FILE_ROOT'));
   assert.throws(() => createFileCatalog({ root: '/tmp', maxEntries: 0 }), code('FILE_OPTIONS'));
@@ -202,8 +211,8 @@ test('installed public persistence SDK authors a real zstd session header accept
   const { root } = await fixture(t);
   const ctx = new Context();
   try {
-    await ctx.plugin(session.default);
-    await ctx.plugin(persistence.default, { root, compression: 'zstd' });
+    // DSH 0.3: the JSONL backend is a module plugin (no default class) and needs no session store.
+    await ctx.plugin(persistence, { root, compression: 'zstd' });
     const header = { id: session.SessionId('catalog-native'), version: session.SESSION_FORMAT_VERSION, createdAt: 100, cwd: '/fixture/project', isSeeded: false };
     const writer = await ctx.sessionPersistence.create(header);
     await writer.flush(); await writer.close();

@@ -8,6 +8,7 @@ import { DEDICATED_ROOT, hash, fail, freeze, MAX_TEXT_BYTES } from './contracts.
 import { directoryFact } from './preflight.mjs';
 import { OperationStore, publicResult } from './operation-store.mjs';
 import { verifyCreateGrant, preparationHash } from './profile-protocol.mjs';
+import { inboxPending } from '../session/provenance.mjs';
 const { scopeOf } = await import(resolveHost('@deepseek-ai/dsh-scope'));
 const { installModelSelection } = await import(resolveHost('@deepseek-ai/dsh-agent'));
 const copy = value => JSON.parse(JSON.stringify(value));
@@ -31,7 +32,7 @@ export function createProfileHost(ctx, { root, key, identity, workspaceRoot = DE
   function available() {
     try {
       if (closed || scopeOf(ctx) || service('profileContext')?.name !== 'dsh-tui') return false;
-      const methods = { agents: ['create', 'get'], sessions: ['flush'], sessionPersistence: ['stat'], agentPresets: ['resolve', 'readDocument', 'mount', 'composedPreset'], agentDefaultModel: ['currentSelection'], permissionPresets: ['resolve'], sandboxPolicy: ['resolve'], sessionProjections: ['stateOf'], workspaceRegistry: ['resolveByPath', 'get'], loader: ['entries'] };
+      const methods = { agents: ['create', 'get'], sessions: ['flush'], sessionPersistence: ['stat'], agentPresets: ['resolve', 'readDocument', 'mount', 'composedPreset'], agentDefaultModel: ['currentSelection'], permissionPresets: ['resolve'], sandboxPolicy: ['resolve'], sessionProjections: ['getProjections'], workspaceRegistry: ['resolveByPath', 'get'], loader: ['entries'] };
       return Object.entries(methods).every(([name, keys]) => keys.every(method => typeof service(name)?.[method] === 'function')) && !!service('approval') && !!service('tools')?.guard && typeof ctx.on === 'function';
     } catch { return false; }
   }
@@ -132,7 +133,8 @@ export function createProfileHost(ctx, { root, key, identity, workspaceRoot = DE
         const approval = service('approval').overrideOf?.(a.session) ?? service('approval').config?.policy ?? 'ask';
         if (service('agents').get(p.session_id) !== a || a.session.header.cwd !== p.cwd || a.session.header.agentPreset !== 'standard' || service('agentPresets').composedPreset(a.ctx) !== 'standard') fail('session_identity_mismatch');
         if (policy.mode !== expected.policy.mode || policy.workspaceRoot !== p.cwd || approval !== expected.policy.approval) fail('new_session_policy_mismatch');
-        const selected = service('sessionProjections').stateOf(a.session, 'modelSelection')?.next ?? a.options;
+        // 0.3: `next` exists only in the client view (pending ?? lastUsed); the host state is { lastUsed, pending }.
+        const selected = service('sessionProjections').getProjections(a.session, ['modelSelection']).values.modelSelection?.next ?? a.options;
         if (!selected || hash(copy({ provider: selected.provider, model: selected.model, reasoningEffort: selected.reasoningEffort })) !== hash(expected.model)) fail('new_session_model_changed');
         if (violated) fail('unapproved_startup_execution');
       }
@@ -154,15 +156,18 @@ export function createProfileHost(ctx, { root, key, identity, workspaceRoot = DE
         handle = await service('agents').create({ sessionId: p.session_id, meta: { cwd: p.cwd, agentPreset: 'standard' }, agentOptions: expected.model, setup: async (agentCtx) => {
           fences.push(agentCtx.on('agent/request', () => { violated = true; throw new Error('Unapproved startup model request'); }));
           fences.push(agentCtx.tools.guard(() => { violated = true; return 'Unapproved startup tool execution'; }));
-          installModelSelection(agentCtx, { current: expected.model, assembled: undefined });
+          // 0.3 installModelSelection(agentCtx) only adds the model-switch notice; the route is agentOptions above.
+          installModelSelection(agentCtx);
           await service('agentPresets').mount(agentCtx, 'standard');
           await check();
         } });
         handles.set(p.session_id, handle);
         await check();
-        const a = handle.agent, inbox = service('sessionProjections').stateOf(a.session, 'inbox');
+        const a = handle.agent;
         const goals = a.ctx.get?.('goals') ?? service('goals');
-        if (a.status !== 'idle' || !inbox || Object.values(inbox).some(v => Array.isArray(v) && v.length) || !goals?.get) fail('startup_state_unproven');
+        let pending = true;
+        try { pending = inboxPending(a.session); } catch { /* An unreadable inbox is unproven. */ }
+        if (a.status !== 'idle' || pending || !goals?.get) fail('startup_state_unproven');
         const goal = goals.get(a);
         if (goal && goal.activation !== 'disarmed') fail('unapproved_goal');
         if (await service('sessions').flush(a.session) !== true) fail('session_durability_unknown');

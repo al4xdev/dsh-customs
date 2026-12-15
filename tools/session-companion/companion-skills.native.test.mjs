@@ -18,8 +18,9 @@ async function fixture() {
   const home = await mkdtemp(join(tmpdir(), 'companion-skills-native-'));
   const ownedHome = await realpath(home);
   const root = join(home, 'workspace'), child = join(root, 'projects', 'nested-git');
-  const [{ Context }, llm, sessions, projections, agents, prompt, tools, loop, skills, scope] = await Promise.all(
-    ['cordis', 'dsh-llm', 'dsh-session', 'dsh-session-projection', 'dsh-agent', 'dsh-system-prompt', 'dsh-tools', 'dsh-agent-loop', 'dsh-skill', 'dsh-scope'].map(load));
+  const [{ Context }, llm, store, data, projections, agents, prompt, tools, nativeTools, fsLocal, workingDirectory, loop, skills, scope] = await Promise.all(
+    ['cordis', 'dsh-llm', 'dsh-session-store', 'dsh-session-data-persisted', 'dsh-session-projection', 'dsh-agent', 'dsh-system-prompt', 'dsh-tools',
+      'dsh-tool-registry-native', 'dsh-fs-local', 'dsh-working-directory', 'dsh-agent-loop', 'dsh-skill', 'dsh-scope'].map(load));
   const ctx = new Context();
   const calls = [];
   let standing;
@@ -30,8 +31,14 @@ async function fixture() {
       await mkdir(join(shared, name), { recursive: true });
       await writeFile(join(shared, name, 'SKILL.md'), `---\nname: ${name}\ndescription: Synthetic offline ${name}\n---\nFixture instructions for ${name}.\n`);
     }
-    for (const plugin of [llm.default, sessions.default, projections.default, agents.default, prompt.default, tools.default, skills.default]) await ctx.plugin(plugin);
-    await ctx.plugin(loop.default, { agents: [] });
+    // DSH 0.3 layout (dsh-base order): the store left dsh-session; Session data without a persistence
+    // backend stays in memory (dsh-session-data-persisted createData); tools dispatch through a root
+    // registry; tool-skill injects workingDirectory, which reads through ctx.fs; agent-loop has no
+    // `agents` key (any value fails its Config).
+    for (const plugin of [llm.default, store.default, data.default, projections.default, agents.default, prompt.default, tools.default, nativeTools, skills.default]) await ctx.plugin(plugin);
+    await ctx.plugin(fsLocal.default ?? fsLocal, { cwd: root });
+    await ctx.plugin(workingDirectory.default, { defaultDirectory: root });
+    await ctx.plugin(loop.default);
     ctx.llm.registerAdapter(['companion-offline'], new class extends llm.LlmAdapter {
       listModels() { return [{ id: 'fixture', name: 'Offline', contextWindow: 10000, maxTokens: 1000, input: ['text'], output: ['text'] }]; }
       async *stream(options) {
@@ -60,7 +67,8 @@ async function fixture() {
       const { agent } = await ctx.agents.create({ sessionId: `companion-skills-${index}`, meta: { cwd, agentPreset: 'companion' }, agentOptions: { provider: 'companion-offline', model: 'fixture' } });
       assert.equal(ctx.tools.get('skill', agent), undefined, 'unrelated agent cannot see preset tool');
       scope.bindScopeParent(agent, key);
-      assert.ok(ctx.tools.schemas(agent).some(row => row.name === 'skill'));
+      // 0.3 removed tools.schemas(scope); getAll(agent) lists what the agent's root offers.
+      assert.ok(ctx.tools.getAll(agent).some(row => row.name === 'skill'));
       agent.followup(llm.createUserMessage({ content: [{ type: 'text', text: 'Offline catalog check only.' }], source: { kind: 'user' } }));
       await agent.whenIdle();
       const requests = calls.filter(call => call.sessionId === agent.id);
@@ -70,7 +78,9 @@ async function fixture() {
       assert.deepEqual(catalog.source.entries.map(entry => entry.name).sort(), [...names].sort());
       agent.session.append('turn/start', { turn: 2 });
       for (const name of names) {
-        const result = await ctx.tools.execute({ name: 'skill', callId: llm.ToolCallId(`${index}-${name}`), arguments: { name }, agent, signal: new AbortController().signal });
+        // 0.3 executes a batch of model tool calls with JSON arguments.
+        const result = (await ctx.tools.execute({ calls: [{ type: 'tool-call', id: llm.ToolCallId(`${index}-${name}`), name: 'skill', arguments: JSON.stringify({ name }) }],
+          agent, signal: new AbortController().signal })).results[0].result;
         assert.equal(result.isError, false, JSON.stringify(result));
         assert.equal(result.value.name, name);
         assert.equal(result.value.provider, 'filesystem');

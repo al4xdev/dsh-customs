@@ -1,25 +1,24 @@
 # AGENTS.md — dsh-customs
 
-## This directory holds three git repositories
+## This directory holds two git repositories
 
-`git status` here shows only the first. The other two are independent clones that
-`.gitignore` hides (not submodules):
+`git status` here shows only the first. The other is an independent clone that
+`.gitignore` hides (not a submodule):
 
 | path | remote | branch |
 |---|---|---|
 | `.` | `al4xdev/dsh-customs` | `master` |
 | `frontend/dsh-tui` | `al4xdev/dsh-TUI` (submodule `vendor/dsh-std`) | `custom` |
-| `plugins/dsh-antigravity` | `al4xdev/dsh-antigravity` | `main` |
 
-- "Pull everything", "update the repos", "are the repos up to date" mean these three,
+- "Pull everything", "update the repos", "are the repos up to date" mean these two,
   never the sibling repositories under `~/git/my`. Run `npm run repos` to fetch and see
-  each one, and `npm run repos -- --pull` to fast-forward the clean ones that are only
-  behind. It never resets, rebases or stashes: a dirty or diverged repo is reported and
-  left alone, and which side wins is the owner's call.
-- The runtime is not built from these checkouts but from the commits pinned in
-  `tools/clean-install/forks-manifest.json` (`npm run repos` shows each fork against its
-  pin). Pulling a fork changes its checkout and the profile rows that point into it, not
-  the installed runtime; moving a pin means editing the manifest and `forks.test.mjs`,
+  both, and `npm run repos -- --pull` to fast-forward a clean one that is only behind.
+  It never resets, rebases or stashes: a dirty or diverged repo is reported and left
+  alone, and which side wins is the owner's call.
+- The runtime is not built from the TUI checkout but from the commit pinned in
+  `tools/clean-install/forks-manifest.json` (`npm run repos` shows the checkout against
+  its pin). Pulling it changes the checkout and the profile rows that point into it, not
+  the installed runtime; moving the pin means editing the manifest and `forks.test.mjs`,
   reinstalling, and running the prompt audit below.
 - Git repositories under `.dumps/` are test fixtures, not part of this list.
 
@@ -34,8 +33,9 @@ npm run prompt:audit
 ```
 
 It composes, offline (no network, credentials or model calls), the first model request
-of a fresh `dsh-tui` and `companion` session and checks the harness text against
-`tools/prompt-audit/baseline/<profile>.txt`. Then:
+of a fresh session for each audited profile and checks the harness text against
+`tools/prompt-audit/baseline/<profile>.txt`. `audit.mjs` audits `dsh-tui` when no
+`--profile` is given. Then:
 
 - **Denylist hit** (`DENYLISTED "<phrase>" in <place>`) is a regression. Fix it at its
   source; the output names the place and the known fix:

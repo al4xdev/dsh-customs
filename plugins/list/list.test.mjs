@@ -162,4 +162,7 @@ test('system prompt guidance appears only while the list tool is available', () 
   assert.match(section.text({ scope: {} }), /Use the list tool/);
   ctx.tools.get = () => undefined;
   assert.equal(section.text({ scope: {} }), '');
+  // DSH 0.3 tools.get throws while the scope selects no loaded root registry (ToolRegistryUnavailableError).
+  ctx.tools.get = () => { throw Object.assign(new Error('no root registry'), { name: 'ToolRegistryUnavailableError' }); };
+  assert.equal(section.text({ scope: {} }), '');
 });

@@ -138,10 +138,19 @@ export function parseRecapResponse(raw) {
 }
 
 const snapshotEvents = session => typeof session?.snapshotEvents === 'function' ? session.snapshotEvents() : Array.isArray(session?.events) ? session.events : [];
-function systemText(messages) {
-  const system = messages.findLast?.(message => message.role === 'system');
-  const text = system?.content?.map(block => block?.type === 'text' ? block.text : '').join('') ?? '';
-  return text || undefined;
+/**
+ * The system text the agent reads. DSH 0.3 admits the prompt as a head system message followed
+ * by system messages that add, replace or retire sections (dsh-system-prompt admission.ts), and
+ * each section is its own text block whose separator the adapter owns; the pi-ai adapter trims
+ * blocks and joins them with a blank line (dsh-llm-pi-ai context.ts systemText). So every system
+ * message counts, in order, not only the last one.
+ */
+export function systemText(messages) {
+  const blocks = messages.filter(message => message?.role === 'system')
+    .flatMap(message => message.content ?? [])
+    .map(block => block?.type === 'text' && typeof block.text === 'string' ? block.text.trim() : '')
+    .filter(Boolean);
+  return blocks.length ? blocks.join('\n\n') : undefined;
 }
 
 /**

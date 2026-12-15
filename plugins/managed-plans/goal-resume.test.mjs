@@ -5,13 +5,15 @@ import { captureApprovalGoal, resumeApprovalGoal } from './goal-resume.mjs';
 function fixture(phase = 'paused') {
   const agent = { id: 'session-owner', session: { id: 'session-owner', header: { origin: 'user' } } };
   const state = { goal: { id: 'goal-current', revision: 4, phase, activation: 'disarmed',
-    objective: 'Current request', roundsStarted: 2, maxGoalRounds: 10 }, calls: [], reads: 0 };
+    objective: 'Current request', roundsStarted: 2, maxGoalRounds: 10 }, calls: [], reads: 0,
+    subagents: { rootOf: caller => caller } };
   const goals = {
     get(received) { assert.equal(received, agent); state.reads++; return state.goal; },
     resume(received, ref) { state.calls.push({ agent: received, ref }); return { ...state.goal, phase: 'active', revision: ref.revision + 1 }; },
   };
-  const ctx = { get: key => key === 'goals' ? goals : undefined,
-    agents: { get: id => id === agent.id ? agent : undefined, roots: () => [agent] } };
+  // DSH 0.3: the agents service only looks agents up; the subagent service answers tree roots.
+  const ctx = { get: key => key === 'goals' ? goals : key === 'subagents' ? state.subagents : undefined,
+    agents: { get: id => id === agent.id ? agent : undefined, list: () => [agent] } };
   return { ctx, agent, state, goals };
 }
 
@@ -99,7 +101,8 @@ test('cleared goal and service removal after approval are nonthrowing', () => {
 test('rejects non-live identities, delegated owners, and session switches', () => {
   for (const alter of [
     ({ ctx }) => { ctx.agents.get = () => ({}); },
-    ({ ctx }) => { ctx.agents.roots = () => []; },
+    ({ state }) => { state.subagents = { rootOf: () => ({ id: 'lead' }) }; },
+    ({ state }) => { state.subagents = { rootOf: () => { throw new Error('agent has no active runtime owner'); } }; },
     ({ agent }) => { agent.session.header.origin = 'subagent'; },
     ({ agent }) => { agent.session.id = 'different-session'; },
   ]) {
@@ -116,14 +119,14 @@ test('a different live root cannot consume another session capture', () => {
   const { ctx, agent, state } = fixture();
   const { candidate } = captureApprovalGoal(ctx, agent);
   const other = { id: 'other-session', session: { id: 'other-session', header: { origin: 'user' } } };
-  ctx.agents = { get: () => other, roots: () => [other] };
+  ctx.agents = { get: () => other, list: () => [other] };
   assert.equal(resumeApprovalGoal(ctx, other, candidate).status, 'skipped');
   assert.equal(state.calls.length, 0);
 });
 
-test('roots capability is optional; subagent header remains forbidden without it', () => {
+test('the subagent service is optional; subagent header remains forbidden without it', () => {
   const { ctx, agent, state } = fixture();
-  delete ctx.agents.roots;
+  state.subagents = undefined;
   assert.ok(captureApprovalGoal(ctx, agent).candidate);
   agent.session.header.origin = 'subagent';
   assert.equal(captureApprovalGoal(ctx, agent).result.status, 'skipped');
@@ -146,7 +149,7 @@ test('read, capability, and registry errors are contained without exposing excep
   for (const alter of [
     ({ goals }) => { goals.get = () => { throw new Error('PRIVATE_DETAILS'); }; },
     ({ ctx }) => { ctx.get = () => { throw new Error('PRIVATE_DETAILS'); }; },
-    ({ ctx }) => { ctx.agents.roots = () => { throw new Error('PRIVATE_DETAILS'); }; },
+    ({ ctx }) => { ctx.agents.get = () => { throw new Error('PRIVATE_DETAILS'); }; },
   ]) {
     const f = fixture();
     const { candidate } = captureApprovalGoal(f.ctx, f.agent);

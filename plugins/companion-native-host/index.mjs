@@ -8,6 +8,9 @@ import { createHostController } from './controller.mjs';
 export const name = 'companion-native-host-unused-proposal';
 export const inject = ['connection', 'typert', 'typertGateway', 'agents', 'goals', 'sessionProjections', 'agentPresets', 'profileContext'];
 const resolveSdk = id => resolveInstalled(id, 'Companion native host public SDK unavailable.');
+// DSH 0.3 (Cordis 4.0.0-rc.12) removed `ctx.root` for `ctx[Context.root]`, keyed by this global symbol
+// (dsh/docs/upgrade-guide/v0.2.2-rc.2/cordis-root-and-intercept-metadata).
+const ROOT = Symbol.for('cordis.root');
 
 /** UNUSED host-plane assembly. Only explicit Parent-gated enablement acquires an SDK scope. */
 export async function createCompanionNativeHost(ctx, config = {}) {
@@ -17,17 +20,18 @@ export async function createCompanionNativeHost(ctx, config = {}) {
       startupCommitted: false, available: false, retryable: false, requiresRecreate: false, generation: 0 }), async close() {} });
   }
   const profile = ctx.get('profileContext');
-  const root = ctx.root, owner = ctx.fiber, rootFiber = root.fiber, ownerUid = owner.uid, rootUid = rootFiber.uid;
-  const lifetimeCurrent = () => ctx.root === root && ctx.fiber === owner && root.fiber === rootFiber &&
+  const root = ctx[ROOT], owner = ctx.fiber, rootFiber = root.fiber, ownerUid = owner.uid, rootUid = rootFiber.uid;
+  const lifetimeCurrent = () => ctx[ROOT] === root && ctx.fiber === owner && root.fiber === rootFiber &&
     Number.isSafeInteger(ownerUid) && ownerUid >= 0 && owner.uid === ownerUid && Number.isSafeInteger(rootUid) && rootUid >= 0 && rootFiber.uid === rootUid;
-  if (profile?.name !== 'companion' || !isAbsolute(profile.dir ?? '') || !ctx.get('connection')?.operator) throw new Error('Companion native host requires the actual companion profile.');
-  const [{ createScope }, { livePresetMounts }, { symbols }, { RemoteError, TypertRemoteService }] = await Promise.all([
-    import(resolveSdk('@deepseek-ai/dsh-scope')), import(resolveSdk('@deepseek-ai/dsh-agent-preset-registry')),
-    import(resolveSdk('@deepseek-ai/cordis')), import(resolveSdk('@deepseek-ai/dsh-typert-protocol')),
+  // 0.3 Connection has no `operator`; its Host-wide owner Peer is `browserPeer` (dsh-client-connection/src/rpc-host.ts).
+  if (profile?.name !== 'companion' || !isAbsolute(profile.dir ?? '') || !ctx.get('connection')?.browserPeer) throw new Error('Companion native host requires the actual companion profile.');
+  const [{ createScope, scopeOf }, { symbols }, { RemoteError, TypertRemoteService }, { isOwnerPeer }] = await Promise.all([
+    import(resolveSdk('@deepseek-ai/dsh-scope')), import(resolveSdk('@deepseek-ai/cordis')), import(resolveSdk('@deepseek-ai/dsh-typert-protocol')),
+    import('../../android/companion/backend-native-goals/source.mjs'),
   ]);
   const identityOf = service => service?.identity ?? service?.[symbols.original] ?? service;
   const initialConfig = structuredClone(config), entry = owner.entry;
-  const ownerParent = entry?.parent, ownerRuntime = owner.runtime, publicLoader = ctx.root.get('loader');
+  const ownerParent = entry?.parent, ownerRuntime = owner.runtime, publicLoader = root.get('loader');
   // SDK 0.2.0-rc.2 spells one profile-layer row two ways: boot and the HMR watcher
   // anchor inserted plugin paths to file URLs, ConfigEditor's post-write reconcile
   // passes them raw (`/abs/x.mjs`). Each Settings/model save respells the row (and the
@@ -43,11 +47,23 @@ export async function createCompanionNativeHost(ctx, config = {}) {
   // actual public Loader row, its current owner fiber/runtime/placement and both
   // resolved fiber config and raw row specification. Unknown provenance stays shut.
   const configCurrent = () => lifetimeCurrent() && !!entry && typeof publicLoader?.entries === 'function' &&
-    identityOf(ctx.root.get('loader')) === identityOf(publicLoader) && identityOf(ctx.get('loader')) === identityOf(publicLoader) &&
-    entry.fiber === owner && owner.entry === entry && owner.runtime === ownerRuntime &&
+    identityOf(root.get('loader')) === identityOf(publicLoader) && identityOf(ctx.get('loader')) === identityOf(publicLoader) &&
+    // Cordis 4 `registry.plugin` returns a thenable wrapper whose prototype is the fiber (cordis/src/registry.ts);
+    // the Loader reaches the running fiber as `entry.fiber.ctx.fiber` (cordis-plugin-loader/src/config/entry.ts).
+    entry.fiber?.ctx?.fiber === owner && owner.entry === entry && owner.runtime === ownerRuntime &&
     entry.parent === ownerParent && [...publicLoader.entries()].includes(entry) &&
     isDeepStrictEqual(rowOf(entry.options), ownerOptions) && isDeepStrictEqual(owner.config, initialConfig) && isDeepStrictEqual(config, initialConfig);
-  const controller = createHostController(ctx, { createScope, livePresetMounts, identityOf, configCurrent }, async (hostCtx, boundary) => {
+  // 0.3 dropped the registry's public mount list (`livePresetMounts`/`standingMountFor` are no longer
+  // exported by dsh-agent-preset-registry/src/index.ts). The registry still answers which live revision
+  // composes a scope parented to `key`, from its own generation map (`composedPreset` → `generationFor`),
+  // so a throwaway child scope asks it exactly that and is disposed again.
+  const presets = root.get('agentPresets');
+  const presetMounted = async key => {
+    const probe = createScope(ctx, {}, { parent: key });
+    try { return identityOf(root.get('agentPresets')) === identityOf(presets) && presets.composedPreset(probe.ctx) === 'companion'; }
+    finally { await probe.dispose(); }
+  };
+  const controller = createHostController(ctx, { createScope, presetMounted, identityOf, configCurrent }, async (hostCtx, boundary) => {
     const { CompanionNativeGoalsService } = await import('../../android/companion/backend-native-goals/index.mjs');
     class GuardedNativeGoals extends CompanionNativeGoalsService {
       async invokeNative(method, request, signal) {
@@ -98,7 +114,8 @@ export async function createCompanionNativeHost(ctx, config = {}) {
           } }) } }] });
     }
     status() {
-      if (this.ctx.invocation?.peer !== ctx.root.get('connection')?.operator) throw new RemoteError('companionHost/operator-required', 'Operator required.', {});
+      // 0.3: the Gateway hands each call its admitted Peer; no Connection operator exists to compare against.
+      if (!isOwnerPeer(this.ctx.invocation?.peer, root, scopeOf)) throw new RemoteError('companionHost/operator-required', 'Operator required.', {});
       return controller.status();
     }
   }
@@ -106,13 +123,13 @@ export async function createCompanionNativeHost(ctx, config = {}) {
   await statusFiber.await();
   const disposers = [];
   let closed = false, startupTask, closing;
-  const loader = ctx.root.get('loader');
+  const loader = root.get('loader');
   const settle = async () => {
     if (typeof loader?.await !== 'function') throw new Error('Public Loader settlement unavailable.');
     await loader.await();
     if (closed || !lifetimeCurrent()) return;
     const { auditStartupEntries } = await import(resolveSdk('@deepseek-ai/dsh-app-boot'));
-    await auditStartupEntries(ctx.root, 'companion-native-host', () => {});
+    await auditStartupEntries(root, 'companion-native-host', () => {});
   };
   // Synchronous suspension; the owned finite continuation is NOT returned into
   // the Loader's initializer/update chain (which settlement itself waits for).
@@ -145,7 +162,7 @@ export async function createCompanionNativeHost(ctx, config = {}) {
         // Settlement alone ignores required-entry failures. Use the SAME public
         // startup policy as boot, without duplicate optional warning output.
         const { auditStartupEntries } = await import(resolveSdk('@deepseek-ai/dsh-app-boot'));
-        if (!closed) await auditStartupEntries(ctx.root, 'companion-native-host', () => {});
+        if (!closed) await auditStartupEntries(root, 'companion-native-host', () => {});
       }).then(commit).catch(() => { if (!closed) controller.invalidate('loader-startup-audit-failed'); });
     }
   }

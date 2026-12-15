@@ -64,7 +64,7 @@ export async function smoke({ runtimeRoot, repoRoot }, io = {}) {
     assert(!path.split('/').some(part => ['.dsh', '.dumps'].includes(part)), 'Private paths refused');
   }
   const buildSources = join(dirname(runtimeRoot), 'dsh-build/sources');
-  const publicInventory = (io.inventory ?? inventory)({ runtimeRoot, repoRoot, sources: { tui: join(buildSources, 'tui'), antigravity: join(buildSources, 'antigravity') } });
+  const publicInventory = (io.inventory ?? inventory)({ runtimeRoot, repoRoot, sources: { tui: join(buildSources, 'tui') } });
   assert.deepEqual(publicInventory.blockers, [], 'Public installation inventory has blockers');
   const modules = join(runtimeRoot, 'node_modules');
   const load = io.loadModule ?? (async path => {

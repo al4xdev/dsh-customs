@@ -20,8 +20,10 @@ function fixture(events = [assistant(0)], options = {}) {
   let snapshots = new Map([['chat', { header: header(), revision: 'v1', sizeBytes: 0 }]]);
   let query, sessions = new Map();
   const counts = { stat: 0, observe: 0, events: 0, dispose: 0 };
-  const persistence = { name: 'session-persistence-jsonl', config: { compression: 'none' },
-    identity: Symbol('synthetic-persistence'), async stat(id) { counts.stat++; return snapshots.get(id); } };
+  // The 0.3 JSONL backend: every backend is named `sessionPersistence`; JSONL carries its own
+  // hasStoredJsonl and an absolute root (dsh-session-persistence-jsonl src/index.ts).
+  const persistence = { name: 'sessionPersistence', config: { root: '/synthetic-sessions', compression: 'none' },
+    identity: Symbol('synthetic-persistence'), async stat(id) { counts.stat++; return snapshots.get(id); }, async hasStoredJsonl() { return true; } };
   query = { async observeSession(id, args) {
     counts.observe++; assert.equal(args.projectionMode, 'none'); assert.ok(args.signal instanceof AbortSignal);
     return observation(id);
@@ -251,7 +253,8 @@ test('metadata codecs reject array holes, extra array fields and array accessors
 });
 
 test('compressed, unknown-size or unsupported cold sources are unknown before SDK capture', async () => {
-  for (const mutate of [f => { f.persistence.config.compression = 'zstd'; }, f => { f.persistence.name = 'other'; },
+  for (const mutate of [f => { f.persistence.config.compression = 'zstd'; }, f => { delete f.persistence.hasStoredJsonl; },
+    f => { delete f.persistence.config.root; },
     f => f.setSnapshots([{ header: header(), revision: 'v1', sizeBytes: undefined }]),
     f => f.setSnapshots([{ header: header(), revision: 'v1', sizeBytes: -1 }])]) {
     const f = fixture(); mutate(f);

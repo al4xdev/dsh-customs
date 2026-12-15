@@ -418,13 +418,20 @@ runtime snapshot. It contains no copied credentials, transcript or shell environ
 Recovery initially supports only proven headless origins, no unknown overlays,
 forked/delegated sessions, open turns, queued inbox/jobs or changed configuration.
 TUI-dependent composition is refused rather than silently replacing its tools.
+The dsh-base 0.3 Agent Teams rows (`agent-team`, `tool-agent-team`) are admitted
+only while the Session's Team mode is off, as both its durable log and the live
+Team owner report it; a Session with Team turned on is refused (owner decision,
+2026-12-15).
 Old sessions without a capsule remain readable but cannot be recovered here.
 The approval explicitly identifies the current original profile, cwd, preset,
 model, policies and exact literal message. Current host environment/credential
 resolution is used; ephemeral terminal environments are not restored.
 
 Preflight repeats after approval; the worker revalidates before opening the
-official writer and under its lock. Preset mounting is strict, never the TUI
+official writer and under its lock. The catalog, model and policy proof runs on
+the published Agent, as the checkpoint did, while the startup fences are still in
+place: in 0.3 some tools only reach an Agent in `agent/created` listeners
+(tool-web publishes `web_fetch` after its route readiness check). Preset mounting is strict, never the TUI
 helper's fallback. Existing writers are refused. The only tolerated post-prefix
 change during core resume is its known empty `session/end-seed` marker. A failure
 after writer entry can have housekeeping effects and is reported as uncertain.

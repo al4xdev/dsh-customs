@@ -12,8 +12,8 @@ import { installAgentInstructions } from './agent-instructions.mjs';
 
 const repoDefault = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 const sha = bytes => createHash('sha256').update(bytes).digest('hex');
-export const snapshotDigest = 'e228f62a3176b980617656e94795518b467b32512da4f6044bea2c066fb6ae48';
-export const versions = Object.freeze({ dsh: '0.2.0-rc.2', cordis: '4.0.4', npm: '12.2.0', pnpm: '11.21.0', esbuild: '0.28.2', nodePty: '1.2.0-beta.15' });
+export const snapshotDigest = 'dc7319450eac207bc10aa7bae18d45b10f48cacc67feaa9e460c666b602b6183';
+export const versions = Object.freeze({ dsh: '0.3.0-rc.1', cordis: '4.2.0', npm: '12.2.0', pnpm: '11.21.0', esbuild: '0.28.2', nodePty: '1.2.0-beta.15' });
 
 export function installationPaths(home, repo = repoDefault) {
   assert.equal(home, resolve(home), 'HOME must be absolute and normalized');
@@ -35,15 +35,15 @@ export async function assertFresh(paths, { docker = false } = {}) {
   }
 }
 
-export function runtimePackage({ tui, antigravity, pi }) {
-  for (const artifact of [tui, antigravity, pi]) assert.equal(artifact, resolve(artifact), 'Absolute durable artifacts required');
+export function runtimePackage({ tui, pi }) {
+  for (const artifact of [tui, pi]) assert.equal(artifact, resolve(artifact), 'Absolute durable artifacts required');
   return { name: 'dsh-clean-runtime', version: '0.0.0', private: true,
-    dependencies: { '@deepseek-ai/dsh': versions.dsh, '@deepseek-harness-tui/dsh-tui': `file:${tui}`, '@deepseek-ai/dsh-llm-pi-ai-antigravity': `file:${antigravity}`, '@earendil-works/pi-ai': `file:${pi}`, '@modelcontextprotocol/server': '2.3.1', yaml: '2.9.1', pnpm: versions.pnpm },
-    // All callers, including AG's older ^0.82 range, must see this same public
-    // SDK. A second physical copy would split terminal failure subscriptions.
+    dependencies: { '@deepseek-ai/dsh': versions.dsh, '@deepseek-harness-tui/dsh-tui': `file:${tui}`, '@earendil-works/pi-ai': `file:${pi}`, '@modelcontextprotocol/server': '2.3.1', yaml: '2.9.1', pnpm: versions.pnpm },
+    // All callers must see this same public SDK. A second physical copy would
+    // split terminal failure subscriptions.
     overrides: { '@earendil-works/pi-ai': '$@earendil-works/pi-ai',
-      // AG pins cordis 4.0.4 exactly while dsh asks ~4.0.4; once 4.0.5 shipped,
-      // npm nested a second copy under dsh and split the shared Cordis identity.
+      // One Cordis for dsh and the TUI: when a peer range and dsh's ~range
+      // resolved differently, npm nested a second copy and split the shared identity.
       '@deepseek-ai/cordis': versions.cordis } };
 }
 
@@ -58,14 +58,14 @@ export async function sharedGraph(install) {
     assert(await statOrNull(candidate), `Missing dependency ${name}`);
     return realpath(candidate);
   }
-  const consumers = ['@deepseek-ai/dsh', '@deepseek-ai/dsh-llm-pi-ai', '@deepseek-harness-tui/dsh-tui', '@deepseek-ai/dsh-llm-pi-ai-antigravity'];
+  const consumers = ['@deepseek-ai/dsh', '@deepseek-ai/dsh-llm-pi-ai', '@deepseek-harness-tui/dsh-tui'];
   const proof = {};
   for (const name of ['@deepseek-ai/cordis', '@deepseek-ai/dsh-scope']) {
     const identities = await Promise.all(consumers.map(consumer => dependency(join(modules, consumer), name)));
     assert(identities.every(path => path === identities[0]), `Duplicate physical dependency: ${name}`);
     proof[name] = identities[0];
   }
-  const piIdentities = await Promise.all(['@deepseek-ai/dsh-llm-pi-ai', '@deepseek-ai/dsh-llm-pi-ai-antigravity'].map(consumer => dependency(join(modules, consumer), '@earendil-works/pi-ai')));
+  const piIdentities = await Promise.all(['@deepseek-ai/dsh-llm-pi-ai'].map(consumer => dependency(join(modules, consumer), '@earendil-works/pi-ai')));
   assert(piIdentities.every(path => path === join(modules, '@earendil-works/pi-ai/package.json')), 'Pi terminal observer graph split');
   proof['@earendil-works/pi-ai'] = piIdentities[0];
   return proof;
@@ -189,7 +189,7 @@ export async function installFresh({ home = process.env.HOME, repo = repoDefault
   const esbuild = join(toolchain, 'node_modules/.bin/esbuild');
   env.PATH = join(toolchain, 'node_modules/.bin') + ':' + env.PATH;
   for (const [command, expected] of [[npm, versions.npm], [pnpm, versions.pnpm], [esbuild, versions.esbuild]]) assert.equal(run(command, ['--version'], toolchain).trim(), expected);
-  await writePackage(seed, { private: true, dependencies: { '@deepseek-ai/dsh': versions.dsh, '@earendil-works/pi-ai': '0.87.1' } });
+  await writePackage(seed, { private: true, dependencies: { '@deepseek-ai/dsh': versions.dsh, '@earendil-works/pi-ai': '1.10.0' } });
   run(npm, installArgs, seed);
   const forks = await (io.buildForks ?? buildForks)({ sourcesRoot: sources, artifactsRoot: artifacts, toolchainRoot: toolchain, env, npmExecutable: npm, spawn: (command, args, options) => {
     const output = run(command, args, options.cwd);
@@ -198,12 +198,11 @@ export async function installFresh({ home = process.env.HOME, repo = repoDefault
   const piSource = join(repo, 'sources/pi-ai');
   // This is the disposable container clone, never the real host source snapshot.
   run(npm, ['ci', '--include=dev', '--ignore-scripts', '--no-audit', '--no-fund'], piSource);
-  const catalog = join(repo, 'tools/clean-install/catalog');
-  const pi = await (io.preparePi ?? preparePi)({ sourceRoot: piSource, dependencyRoot: join(piSource, 'node_modules'), seedNodeModules: join(seed, 'node_modules'), artifactsRoot: join(artifacts, 'pi-ai'), expectedSourceDigest: snapshotDigest, catalogOverlay: await statOrNull(catalog) ? catalog : undefined }, { runner: (command, args, options) => run(command === 'npm' ? npm : command, args, options.cwd) });
+  const pi = await (io.preparePi ?? preparePi)({ sourceRoot: piSource, dependencyRoot: join(piSource, 'node_modules'), seedNodeModules: join(seed, 'node_modules'), artifactsRoot: join(artifacts, 'pi-ai'), expectedSourceDigest: snapshotDigest }, { runner: (command, args, options) => run(command === 'npm' ? npm : command, args, options.cwd) });
   // Frozen frontend/vendor builds require their devDependencies. Only the final
   // installed graph and later manual CLI sessions use production mode.
   env.NODE_ENV = 'production';
-  const pkg = runtimePackage({ tui: forks.components.tui.artifact, antigravity: forks.components.antigravity.artifact, pi: pi.artifact });
+  const pkg = runtimePackage({ tui: forks.components.tui.artifact, pi: pi.artifact });
   await writePackage(paths.install, pkg);
   run(npm, installArgs, paths.install);
   const ptyPath = join(paths.install, 'node_modules/node-pty/package.json');
@@ -226,7 +225,7 @@ export async function installFresh({ home = process.env.HOME, repo = repoDefault
   const profile = await seedProfile({ home, installRoot: paths.install, repo }, { run });
   await mkdir(paths.bin, { recursive: true, mode: 0o700 });
   await symlink(join(paths.install, 'node_modules/.bin/dsh'), join(paths.bin, 'dsh'));
-  const receipt = { schemaVersion: 1, status: 'installed-not-booted', paths, tools: versions, node: process.version, platform: process.platform, arch: process.arch, forks, pi, protocol, agentInstructions, unifiedRecovery, native, graph, profile, packageLockSha256: sha(await readFile(join(paths.install, 'package-lock.json'))), commands, accountsUsed: false, credentialsUsed: false, modelCalls: 0, qualification: 'AG host source-built; auxiliary faces committed-prebuilt. No CLI boot, OAuth login or inference acceptance.' };
+  const receipt = { schemaVersion: 1, status: 'installed-not-booted', paths, tools: versions, node: process.version, platform: process.platform, arch: process.arch, forks, pi, protocol, agentInstructions, unifiedRecovery, native, graph, profile, packageLockSha256: sha(await readFile(join(paths.install, 'package-lock.json'))), commands, accountsUsed: false, credentialsUsed: false, modelCalls: 0, qualification: 'TUI fork source-built. No CLI boot, OAuth login or inference acceptance.' };
   await writeFile(join(paths.install, 'clean-install-receipt.json'), JSON.stringify(receipt, null, 2) + '\n', { flag: 'wx', mode: 0o600 });
   return receipt;
 }

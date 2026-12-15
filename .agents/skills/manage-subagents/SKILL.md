@@ -37,7 +37,6 @@ The settings plugin rejects a repeated `provider` + `model`, an empty id, and `e
 
 Never invent an id. Do not read `~/.dsh/dsh-auth/credentials.json`.
 
-- `google-antigravity`: effort is the model id. Read `plugins/dsh-antigravity/src/models.ts` (`maintainedModels`) in this checkout. A family name such as "Gemini Flash 3.8" means every matching effort (`-high`, `-medium`, `-low`) unless the owner names one. Do not add `gemini-4-pro`; the catalog uses `gemini-4-argon-*`.
 - `xai`, `openai-codex`, `anthropic`: read the installed pi-ai catalog at `~/.local/share/dsh-cli/node_modules/@earendil-works/pi-ai/dist/providers/data/<provider>.json`. If the owner names a product without a version and `~/.dsh-tui/model.json` uses that provider, use that model id and say so.
 - `deepseek-official`: the installed `dsh-llm-deepseek` catalog advertises `deepseek-flash` and `deepseek-v4-pro` unless that package's model list says otherwise. Unlisted ids can still be sent, but the picker only shows advertised ids.
 - Do not add a provider login, compaction policy, or default session model as part of an allowlist edit.

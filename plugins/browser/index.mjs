@@ -83,13 +83,21 @@ export function install(ctx, profile = {}) {
     },
   };
   ctx.tools.register(definition);
+  const ownsDefinition = candidate => {
+    for (let current = candidate, depth = 0; current && depth < 16; current = current.origin, depth++) {
+      if (current === definition || current.execute === definition.execute) return true;
+    }
+    return false;
+  };
 
   ctx.on('tools/pre-execute', async (exec, next) => {
     if (exec.name !== 'browser') return next();
     // Unknown/hidden tools traverse this hook too. Do not allocate state or start effects for them,
     // or intercept another trusted plugin's own shadowing definition with the same name.
-    const resolved = ctx.tools.get('browser', exec.agent);
-    if (!resolved || resolved.execute !== definition.execute) return next();
+    // DSH 0.3 captures the definition dispatch will run as exec.definition (absent for an unknown
+    // tool). A host registry may offer a derived copy whose `origin` chain leads back to ours
+    // (dsh-tools ToolDefinition.origin); tools.get() would re-read the root and throws without one.
+    if (!ownsDefinition(exec.definition)) return next();
     try {
       const settings = await broker.configuration(exec.agent);
         await broker.reconcileExisting(exec.agent, settings);

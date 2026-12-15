@@ -6,20 +6,20 @@ import { join } from 'node:path';
 import { createRequire } from 'node:module';
 import { exportProfile, sanitizeYaml, main } from './profile-transfer.mjs';
 const YAML = createRequire(join(homedir(), '.local/share/dsh-cli/package.json'))('yaml');
-const options = { sourceProfile: '/home/alex/.dsh/profiles/dsh-tui', targetProfile: '/home/alex/.dsh/profiles/host-test', repoRoot: '/home/alex/git/my/dsh-customs', pathRemaps: { '/home/alex/git/my/dsh-customs/plugins/dsh-antigravity': '/home/alex/.local/share/dsh-build/sources/antigravity' } };
+const options = { sourceProfile: '/home/alex/.dsh/profiles/dsh-tui', targetProfile: '/home/alex/.dsh/profiles/host-test', repoRoot: '/home/alex/git/my/dsh-customs', pathRemaps: { '/home/alex/git/my/dsh-customs/frontend/dsh-tui': '/home/alex/.local/share/dsh-build/sources/tui' } };
 
 test('preserves ordered provider/model IDs policies JS tags and include remapping without evaluation', () => {
-  const text = `- id: llm-retry\n  disabled: true\n- id: llm-pi-ai-antigravity\n  config:\n    quotaResetRetry:\n      enabled: true\n      maxWaitMs: 86400000\n    maxTokens: 8192\n    provider: gemini\n    model: gemini-3-pro\n- id: auth\n  config:\n    retryPolicies:\n      openai-codex:\n        maxRetries: 9\n        backoff:\n          maxDelayMs: 1200000\n- id: persona\n  config:\n    prefix: !js '(agent) => agent.id + " static"'\n    environmentReference: !js process.env.PUBLIC_MODE\n- id: include\n  config:\n    path: /home/alex/.dsh/profiles/dsh-tui/standard-managed-plugins.yml\n- id: antigravity-tui-login\n  name: /home/alex/git/my/dsh-customs/plugins/dsh-antigravity/tui-login.mjs\n`;
+  const text = `- id: llm-retry\n  disabled: true\n- id: llm-pi-ai\n  config:\n    providers:\n      openai-codex:\n        maxWaitMs: 86400000\n    maxTokens: 8192\n    provider: openai-codex\n    model: gpt-5-codex\n- id: auth\n  config:\n    retryPolicies:\n      openai-codex:\n        maxRetries: 9\n        backoff:\n          maxDelayMs: 1200000\n- id: persona\n  config:\n    prefix: !js '(agent) => agent.id + " static"'\n    environmentReference: !js process.env.PUBLIC_MODE\n- id: include\n  config:\n    path: /home/alex/.dsh/profiles/dsh-tui/standard-managed-plugins.yml\n- id: liangshen-tool\n  name: /home/alex/git/my/dsh-customs/frontend/dsh-tui/presets/liangshen/tool.mjs\n`;
   const result = sanitizeYaml(text, options);
   assert.equal(result.redactions.length, 0);
   assert.equal(result.jsTags.length, 2);
   assert(result.content.includes('!js'));
   assert(result.content.includes('/profiles/host-test/standard-managed-plugins.yml'));
-  assert(result.content.includes('/dsh-build/sources/antigravity/tui-login.mjs'));
+  assert(result.content.includes('/dsh-build/sources/tui/presets/liangshen/tool.mjs'));
   const rows = YAML.parseDocument(result.content, { logLevel: 'silent' }).toJS();
-  assert.deepEqual(rows.map(row => row.id), ['llm-retry', 'llm-pi-ai-antigravity', 'auth', 'persona', 'include', 'antigravity-tui-login']);
+  assert.deepEqual(rows.map(row => row.id), ['llm-retry', 'llm-pi-ai', 'auth', 'persona', 'include', 'liangshen-tool']);
   assert.equal(rows[1].config.maxTokens, 8192);
-  assert.equal(rows[1].config.quotaResetRetry.maxWaitMs, 86400000);
+  assert.equal(rows[1].config.providers['openai-codex'].maxWaitMs, 86400000);
   assert.equal(rows[2].config.retryPolicies['openai-codex'].backoff.maxDelayMs, 1200000);
 });
 test('removes nested secrets literals comments storage references and private/custom endpoints', () => {
@@ -44,9 +44,9 @@ async function fixture(t) {
   t.after(async () => { assert.equal(await realpath(root), root); await rm(root, { recursive: true }); });
   const repoRoot = join(root, 'repo'), sourceProfile = join(root, 'source'), targetProfile = join(root, 'target');
   await mkdir(join(repoRoot, '.dumps/task61'), { recursive: true }); await mkdir(sourceProfile);
-  await writeFile(join(sourceProfile, 'package.json'), JSON.stringify({ dsh: { profile: { bundles: ['@deepseek-ai/dsh-base', '@deepseek-ai/dsh-llm-pi-ai-antigravity'] } }, dependencies: { '@deepseek-ai/dsh-agent': 'file:/private/donor' }, scripts: { preinstall: 'must-not-run' }, credentials: 'must-not-copy' }));
+  await writeFile(join(sourceProfile, 'package.json'), JSON.stringify({ dsh: { profile: { bundles: ['@deepseek-ai/dsh-base', '@deepseek-harness-tui/dsh-tui'] } }, dependencies: { '@deepseek-ai/dsh-agent': 'file:/private/donor' }, scripts: { preinstall: 'must-not-run' }, credentials: 'must-not-copy' }));
   await writeFile(join(sourceProfile, 'cordis.yml'), '[]\n');
-  await writeFile(join(sourceProfile, 'cordis.patch.yml'), '- id: llm-pi-ai-antigravity\n  config:\n    apiKey: fixture-private\n    maxTokens: 100\n');
+  await writeFile(join(sourceProfile, 'cordis.patch.yml'), '- id: llm-pi-ai\n  config:\n    apiKey: fixture-private\n    maxTokens: 100\n');
   await writeFile(join(sourceProfile, 'standard-managed-plugins.yml'), '- id: persona\n  config:\n    prefix: !js "(agent) => agent.id"\n');
   return { repoRoot, sourceProfile, targetProfile, outputRoot: join(repoRoot, '.dumps/task61/export-root') };
 }

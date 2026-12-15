@@ -16,17 +16,24 @@ const { apply: selfHealApply } = await import(process.env.SELF_HEAL_PLUGIN_MODUL
 import { resolveHost } from '../common.mjs';
 const exec = promisify(execFile);
 const hash = bytes => createHash('sha256').update(bytes).digest('hex');
-async function coldLegacy(ctx, host, agent, compression) {
-  const { default: Jsonl } = await host('dsh-session-persistence-jsonl');
+async function coldLegacy(host, agent, compression) {
+  // DSH 0.3: the JSONL backend is a named class beside the module plugin. It is built on its
+  // own root Context: constructing it provides `sessionPersistence`, which must not reach the
+  // live fixture's in-memory Session data service.
+  const [{ Context }, { JsonlSessionPersistence: Jsonl }] = await Promise.all([host('cordis'), host('dsh-session-persistence-jsonl')]);
   const scratch = fileURLToPath(new URL('../../.dumps/unified-recovery-112/', import.meta.url));
   await mkdir(scratch, { recursive: true });
   const root = await mkdtemp(join(scratch, 'native-legacy-history-'));
-  const backend = new Jsonl(ctx, { root, compression });
-  const writer = await backend.create(agent.session.header);
-  // Test export only: include native initialization events that precede the
-  // observer attachment; the production recovery path never scans a Session.
-  await writer.append(agent.session.snapshotEvents()); await writer.flush(); await writer.close();
-  const directory = dirname(backend.locate(agent.session.header).path);
+  const exportCtx = new Context();
+  let directory;
+  try {
+    const backend = new Jsonl(exportCtx, { root, compression });
+    const writer = await backend.create(agent.session.header);
+    // Test export only: include native initialization events that precede the
+    // observer attachment; the production recovery path never scans a Session.
+    await writer.append(agent.session.snapshotEvents()); await writer.flush(); await writer.close();
+    directory = dirname(backend.locate(agent.session.header).path);
+  } finally { await exportCtx.fiber.dispose(); }
   const fingerprint = async () => Object.fromEntries(await Promise.all((await readdir(directory)).sort().map(async name => {
     const path = join(directory, name), info = await stat(path);
     assert(info.isFile()); return [name, { bytes: info.size, mtimeMs: info.mtimeMs, sha256: hash(await readFile(path)) }];
@@ -45,22 +52,27 @@ async function runtime(settings) {
   globalThis.fetch = () => { throw new Error('Network forbidden'); };
   globalThis.WebSocket = class { constructor() { throw new Error('Network forbidden'); } };
   const host = id => import(resolveHost(`@deepseek-ai/${id}`));
-  const [{ Context }, llm, { default: Sessions }, { default: Projections }, { default: Agents }, { default: SystemPrompt }, { default: Tools, defineTool }, { default: Loop }] = await Promise.all(['cordis', 'dsh-llm', 'dsh-session', 'dsh-session-projection', 'dsh-agent', 'dsh-system-prompt', 'dsh-tools', 'dsh-agent-loop'].map(host));
+  // DSH 0.3: the store left dsh-session for dsh-session-store, Sessions are built through
+  // ctx.sessionData (in memory: no persistence backend is mounted), projections inject
+  // sessionData, and tools dispatch through a root registry.
+  const [{ Context }, llm, { default: Sessions }, { default: SessionData }, { default: Projections }, { default: Agents }, { default: SystemPrompt }, { default: Tools, defineTool }, nativeRegistry, { default: Loop }] = await Promise.all(['cordis', 'dsh-llm', 'dsh-session-store', 'dsh-session-data-persisted', 'dsh-session-projection', 'dsh-agent', 'dsh-system-prompt', 'dsh-tools', 'dsh-tool-registry-native', 'dsh-agent-loop'].map(host));
   const ctx = new Context(), calls = [], dispatches = [], preparations = [], timers = [], logs = new Map();
   // Bound to this root context: an RPC handler has no Agent initiator, whereas a
   // callback scheduled from inside the loop would inherit the agent's ALS.
-  const steerAsHuman = AsyncResource.bind(() => { for (const a of ctx.agents.roots()) a.steer(llm.createUserMessage({ content: [{ type: 'text', text: 'LIVE_HUMAN_STEER' }], source: { kind: 'user', rpcId: 'fixture-live-steer' } })); });
+  // 0.3 removed agents.roots(); every fixture Agent is a root, so list() names the same set.
+  const steerAsHuman = AsyncResource.bind(() => { for (const a of ctx.agents.list()) a.steer(llm.createUserMessage({ content: [{ type: 'text', text: 'LIVE_HUMAN_STEER' }], source: { kind: 'user', rpcId: 'fixture-live-steer' } })); });
   const clock = { random: () => .5, setTimeout(callback, delay) {
     const timer = { delay, cancelled: false }; timers.push(timer);
-    if (settings.cancelAt === timers.length) setImmediate(() => { for (const a of ctx.agents.roots()) a.cancel('user'); });
+    if (settings.cancelAt === timers.length) setImmediate(() => { for (const a of ctx.agents.list()) a.cancel('user'); });
     // A live human steer arrives while this (never-firing) wait is pending.
     else if (settings.wakeAt === timers.length) setImmediate(steerAsHuman);
     else queueMicrotask(() => { if (!timer.cancelled) callback(); }); return timer;
   }, clearTimeout(timer) { if (timer) timer.cancelled = true; } };
   let controller = fullController ? undefined : createController(settings.config ?? {}, clock);
   try {
-    for (const p of [llm.default, Sessions, Projections, Agents, SystemPrompt, Tools]) await ctx.plugin(p);
-    await ctx.plugin(Loop, { agents: [], maxParallelToolCalls: 1 });
+    for (const p of [llm.default, Sessions, SessionData, Projections, Agents, SystemPrompt, Tools, nativeRegistry]) await ctx.plugin(p);
+    // 0.3 agent-loop rejects any `agents` key; Agents come only from ctx.agents.create.
+    await ctx.plugin(Loop, { maxParallelToolCalls: 1 });
     ctx.llm.registerAdapter(['new-route'], new class extends llm.LlmAdapter {
       providerRetryPolicy() { return settings.optout ? llm.resolveRetryPolicy({ mode: 'normal', maxRetries: 0 }, 'fixture') : undefined; }
       listModels() { return [{ id: 'fixture', name: 'Offline', contextWindow: 10000, maxTokens: 1000, input: ['text'], output: ['text'] }]; }
@@ -155,7 +167,7 @@ async function runtime(settings) {
         migration = { legacy: { calls: calls.length, retries: legacyEvents.filter(e => e.type === 'llm/retry').length,
           end: legacyEvents.findLast(e => e.type === 'turn/end').data.reason.kind,
           nativeLedger: ctx.sessionProjections.stateOf(agents[0].session, 'llmRetry'), ownerActivations } };
-        if (settings.compression) migration.cold = await coldLegacy(ctx, host, agents[0], settings.compression);
+        if (settings.compression) migration.cold = await coldLegacy(host, agents[0], settings.compression);
       }
       await oldFiber.dispose(); assert.equal(oldController.signal.aborted, true);
     }
@@ -182,7 +194,7 @@ async function runtime(settings) {
       agent.followup(llm.createUserMessage({ content: [{ type: 'text', text: 'automatic continuation after upgrade' }], source: { kind: 'self-heal-observation', form: 'notice', label: 'Harness warning', summary: 'continue existing task' } }));
       await agent.whenIdle();
       const events = logs.get(agent.id);
-      migration.cold = await coldLegacy(ctx, host, agent, 'zstd');
+      migration.cold = await coldLegacy(host, agent, 'zstd');
       migration.after = { calls: calls.length, timers: timers.length, chain: ctx.sessionProjections.stateOf(agent.session, 'agentSelfHeal').chain,
         accounting: ctx.sessionProjections.stateOf(agent.session, 'llmRecoveryAccounting'),
         versions: [...new Set(events.filter(e => e.type === 'agent/self-heal').map(e => e.data.version))],
@@ -222,7 +234,7 @@ async function runtime(settings) {
     for (const a of agents) a.followup(llm.createUserMessage({ content: [{ type: 'text', text: 'offline task' }], source: { kind: 'user' } }));
     await Promise.all(agents.map(a => a.whenIdle()));
     // Optional durable reopen through the native v4 JSONL reader (fresh process).
-    const cold = settings.reopen ? await coldLegacy(ctx, host, agents[0], 'none') : undefined;
+    const cold = settings.reopen ? await coldLegacy(host, agents[0], 'none') : undefined;
     return { calls, dispatches, prepareCount: preparations.length, timers, logs: [...logs.values()], cold };
   } finally { await controller?.dispose(); await ctx.fiber.dispose(); }
 }

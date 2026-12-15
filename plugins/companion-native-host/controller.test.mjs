@@ -3,20 +3,23 @@ import assert from 'node:assert/strict';
 import { createHook } from 'node:async_hooks';
 import { createHostController } from './controller.mjs';
 const deferred = () => { let resolve, reject; const promise = new Promise((a, b) => { resolve = a; reject = b; }); return { promise, resolve, reject }; };
+// DSH 0.3 root key: `ctx[Context.root]` replaced `ctx.root` (cordis/src/utils.ts `symbols.root`).
+const ROOT = Symbol.for('cordis.root');
 function fixture() {
   const key = {}, rootFiber = { uid: 1 }, ownerFiber = { uid: 1 };
   const profile = { name: 'companion', dir: '/OWN/fixture' };
   const values = Object.fromEntries(['connection', 'agents', 'goals', 'sessionProjections', 'typert', 'typertGateway'].map(k => [k, {}]));
-  values.connection.operator = { ctx: { fiber: { uid: 1 } } };
+  // 0.3 Connection: no operator; its in-process owner Peer is `browserPeer` (dsh-client-connection/src/rpc-host.ts).
+  values.connection.browserPeer = { ctx: { fiber: { uid: 1 } }, signal: new AbortController().signal };
   values.profileContext = profile;
   let currentKey = key, leases = 0, locks = 0, maximum = 0, installs = 0, closes = 0, configOkay = true, mountPresent = true;
   let acquireGate, disposeGate, installGate, disposeFails = false;
   values.agentPresets = { async acquireScope() { const issued = currentKey; if (acquireGate) await acquireGate.promise; leases++; let disposed = false; return { key: issued, async [Symbol.asyncDispose]() { if (!disposed) { disposed = true; leases--; } } }; } };
   const root = { fiber: rootFiber, get: k => values[k] }, aliases = {};
-  const ctx = { root, fiber: ownerFiber, get: k => k in aliases ? aliases[k] : values[k] };
+  const ctx = { [ROOT]: root, fiber: ownerFiber, get: k => k in aliases ? aliases[k] : values[k] };
   const boundaries = [], sources = [];
   const controller = createHostController(ctx, { identityOf: x => x, configCurrent: () => configOkay,
-    livePresetMounts: within => { assert.equal(within, rootFiber); return mountPresent ? [{ key, presetId: 'companion', fiber: { uid: 1 } }] : []; },
+    presetMounted: async issued => mountPresent && issued === key,
     createScope(_ctx, issued) { assert.equal(issued, key); locks++; maximum = Math.max(maximum, locks); let disposed = false;
       return { ctx, async dispose() { if (disposeGate) await disposeGate.promise; if (disposeFails) throw new Error('OWN teardown failed'); if (!disposed) { locks--; disposed = true; } } }; }
   }, async (_ctx, boundary) => { installs++; boundaries.push(boundary); const source = { closed: false, close() { this.closed = true; closes++; } }; sources.push(source); if (installGate) await installGate.promise; return { sources: [source], pushLoaded: false }; });
@@ -51,8 +54,9 @@ test('same public provenance recreates exactly once, old incarnation stays denie
   await f.controller.close(); assert.equal(f.metrics.leases, 0); assert.equal(f.metrics.locks, 0);
 });
 for (const [name, drift] of [
-  ['actual operator replaced', f => { f.values.connection.operator = { ctx: { fiber: { uid: 1 } } }; }],
-  ['actual operator context replaced', f => { f.values.connection.operator.ctx = { fiber: { uid: 1 } }; }],
+  ['connection owner Peer replaced', f => { f.values.connection.browserPeer = { ctx: { fiber: { uid: 1 } }, signal: new AbortController().signal }; }],
+  ['connection owner Peer context replaced', f => { f.values.connection.browserPeer.ctx = { fiber: { uid: 1 } }; }],
+  ['connection owner Peer disposed', f => { f.values.connection.browserPeer.signal = AbortSignal.abort(); }],
   ['root service replaced behind stale injected alias', f => { f.aliases.agents = f.values.agents; f.values.agents = {}; }],
   ['alias replaced while root survives', f => { f.aliases.agents = {}; }],
   ['profile replacement', f => { f.values.profileContext = { ...f.profile }; }],

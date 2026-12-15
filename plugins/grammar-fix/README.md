@@ -50,10 +50,10 @@ npm run test:grammar:live
 The first command is deterministic and uses no credentials or network. It checks
 configuration, supported reasoning fallback, incomplete/error responses, busy,
 cancellation, timeout, and plugin disposal. The live command is opt-in: it makes
-nine live fixtures (three per provider), using installed DSH modules and existing
+six live fixtures (three per provider), using installed DSH modules and existing
 credentials. Reasoning-effort fallback may issue additional model requests, and
-local-model discovery also calls the server's models endpoint. Nine fixtures are
-not a nine-request budget. OAuth refresh may update the normal DSH credential store.
+local-model discovery also calls the server's models endpoint. Six fixtures are
+not a six-request budget. OAuth refresh may update the normal DSH credential store.
 If the modern Codex record is absent, the runner reads the existing OAuth from
 `<DSH_HOME>/dsh-auth/credentials.json` into memory only. This compatibility path
 never migrates, refreshes, or writes the GPT grant. It rejects expired credentials
@@ -64,7 +64,6 @@ It does not submit a draft or add anything to the agent conversation.
 Default routes:
 - GPT: `openai-codex/gpt-6-sol` (available in the installed Codex catalog).
   The session's `gpt-6.1-sol` alias is not assumed to be accepted by that provider.
-- Gemini Flash: `google-antigravity/gemini-4-hydrogen-low`.
 - Local: the single model currently advertised by `http://127.0.0.1:8080/v1/models`,
   via `llamacpp-local`. Start your existing server before testing; the runner
   never starts or reconfigures it.
@@ -72,15 +71,15 @@ Default routes:
 Override with fish-compatible environment assignments:
 
 ```fish
-env GRAMMAR_GPT_MODEL=openai-codex/gpt-6-sol GRAMMAR_GEMINI_MODEL=google-antigravity/gemini-4-hydrogen-low GRAMMAR_LOCAL_MODEL=llamacpp-local/Ternary-Bonsai-2-27B-PQ2_0 npm run test:grammar:live
+env GRAMMAR_GPT_MODEL=openai-codex/gpt-6-sol GRAMMAR_LOCAL_MODEL=llamacpp-local/Ternary-Bonsai-2-27B-PQ2_0 npm run test:grammar:live
 ```
 
 `DSH_HOME`, `GRAMMAR_PROFILE` (default `dsh-tui`), and `LLAMACPP_BASE_URL` can
-also be overridden. The chosen profile must resolve the three provider plugins.
+also be overridden. The chosen profile must resolve both provider plugins.
 This small runner supports the existing Codex OAuth GPT route; it is not a generic
 provider configuration loader. Models containing `/` retain their complete ID.
 
-Acceptance: all nine checks pass. Fixtures require correction of simple Portuguese
+Acceptance: all six checks pass. Fixtures require correction of simple Portuguese
 and English errors, preservation of English under `auto`, and unchanged commands,
 paths, URLs, quoted identifiers, and line structure. Checks deliberately use strict
 expected text; inspect failed fixture outputs rather than silently accepting a

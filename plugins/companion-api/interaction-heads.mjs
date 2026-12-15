@@ -1,5 +1,6 @@
 import { isAbsolute } from 'node:path';
 import { resolveHost } from './interaction-sdk.mjs';
+import { rootOf } from './root.mjs';
 import { INTERACTION_HEADS_LIMITS, denseArray, exactRecord, interactionRefusal, parseInteractionHeadsOutput, parseInteractionHeadsRequest, validInteractionCallId } from './interaction-heads-contracts.mjs';
 const { symbols: { original } } = await import(resolveHost('@deepseek-ai/cordis'));
 const identity = value => value?.[original] ?? value;
@@ -12,7 +13,7 @@ function ownedHeader(header, id) {
     (header.delegationDepth === undefined || header.delegationDepth === 0);
 }
 function candidatesOf(view) {
-  // cachedSnapshot itself schema-validates the genuine SDK view, including bodies in RAM.
+  // The registry's view schema-validates the genuine SDK view, including bodies in RAM.
   // We neither traverse nor copy questions/answers, and never put them on this wire.
   exactRecord(view, ['active', 'settled']);
   if (!Array.isArray(view.settled)) throw interactionRefusal('invalid-output');
@@ -32,7 +33,7 @@ function candidatesOf(view) {
 /** Live cached CANDIDATES only. Continued can already have a queued reply; this is not blocker/answer authority. */
 export function createInteractionHeads(ctx, { sourceCurrent = () => true } = {}) {
   if (typeof sourceCurrent !== 'function') throw new TypeError('Invalid interaction metadata source fence.');
-  const root = ctx.root, ownerFiber = ctx.fiber, rootFiber = root?.fiber;
+  const root = rootOf(ctx), ownerFiber = ctx.fiber, rootFiber = root?.fiber;
   const ownerUid = ownerFiber?.uid, rootUid = rootFiber?.uid;
   const profile = root?.get('profileContext'), directory = profile?.dir;
   const keys = ['sessions', 'sessionProjections'];
@@ -42,10 +43,10 @@ export function createInteractionHeads(ctx, { sourceCurrent = () => true } = {})
   function current() {
     if (revoked) return false;
     try {
-      const valid = ctx.root === root && ctx.fiber === ownerFiber && root?.fiber === rootFiber && !!ownerFiber && !!rootFiber &&
+      const valid = rootOf(ctx) === root && ctx.fiber === ownerFiber && root?.fiber === rootFiber && !!ownerFiber && !!rootFiber &&
         integer(ownerUid) && integer(rootUid) && ownerFiber.uid === ownerUid && rootFiber.uid === rootUid &&
         root.get('profileContext') === profile && ctx.get('profileContext') === profile && profile?.name === 'companion' && profile.dir === directory && isAbsolute(directory ?? '') &&
-        typeof sessions?.get === 'function' && typeof registry?.cachedSnapshot === 'function' && sourceCurrent() === true &&
+        typeof sessions?.get === 'function' && typeof registry?.getProjections === 'function' && sourceCurrent() === true &&
         keys.every(key => captured.get(key) !== undefined && identity(root.get(key)) === captured.get(key) && identity(ctx.get(key)) === captured.get(key));
       if (!valid) revoked = true;
       return valid;
@@ -70,9 +71,14 @@ export function createInteractionHeads(ctx, { sourceCurrent = () => true } = {})
         createdAt = header.createdAt;
         result.heads[index] = unknown(id, createdAt);
         const seq = session.seq;
-        // No snapshot/stateOf/observation/history/cold fallback: absent or trailing cache is unknown.
-        const cut = registry.cachedSnapshot(session, ['userQuestions']);
-        if (!cut || !integer(cut.asOfSeq, -1) || cut.asOfSeq !== seq - 1 || !live(session, id, header, seq)) continue;
+        // DSH 0.3 removed the registry's cachedSnapshot (upgrade guide v0.2.3-alpha.4/session-state-map):
+        // getProjections is the hot read of the live Session's State Map, which sessionData advances
+        // on every committed event; it opens no log and folds no history (dsh-session-projection
+        // src/index.ts getProjections). A stopped unit (meta error) or a cut behind the live seq is
+        // unknown, never a complete answer; there is still no observation/history/cold fallback.
+        const cut = registry.getProjections(session, ['userQuestions']);
+        if (!cut || Object.hasOwn(cut, 'error') || cut.meta?.userQuestions?.error !== false ||
+            !integer(cut.asOfSeq, -1) || cut.asOfSeq !== seq - 1 || !live(session, id, header, seq)) continue;
         const continuedCallIds = candidatesOf(cut.values?.userQuestions);
         result.heads[index] = { sessionId: id, createdAt, knowledge: 'current', asOfSeq: cut.asOfSeq, continuedCallIds };
         // Never truncate a candidate set into a misleading complete-empty answer.

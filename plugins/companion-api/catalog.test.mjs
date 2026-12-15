@@ -4,11 +4,9 @@ import { resolveHost } from '../common.mjs';
 import { createCatalog } from './catalog.mjs';
 import { MAX_SNAPSHOTS, companionMetadata, parseMetadata, parseListRequest, parseDetailRequest, parseListOutput, parseDetailOutput } from './contracts.mjs';
 import { apply, CompanionCatalogService } from './index.mjs';
-const [{ Context }, { default: Registry }, { default: Gateway }, sessionSdk, llm] = await Promise.all([
+import { mountGateway, mountSessionStore, ownerPeer } from './sdk-fixture.mjs';
+const [{ Context }, llm] = await Promise.all([
   import(resolveHost('@deepseek-ai/cordis')),
-  import(resolveHost('@deepseek-ai/dsh-typert-registry')),
-  import(resolveHost('@deepseek-ai/dsh-api-gateway')),
-  import(resolveHost('@deepseek-ai/dsh-session')),
   import(resolveHost('@deepseek-ai/dsh-llm')),
 ]);
 const owned = (id, createdAt = 1, extra = {}) => ({ header: { id, agentPreset: 'companion', createdAt, ...extra } });
@@ -26,13 +24,14 @@ function metadataSource(initial) {
 const code = expected => error => error.code === `companion/${expected}`;
 async function host(t, profileName = 'companion', snapshots = [owned('chat')], services = {}) {
   const ctx = new Context(); t.after(() => ctx.fiber.dispose());
-  await ctx.plugin(Registry); await ctx.plugin(Gateway);
+  await mountGateway(ctx);
   const source = metadataSource(snapshots);
   ctx.provide('sessionPersistence', source.persistence);
   for (const [service, value] of Object.entries(services)) ctx.provide(service, value);
   if (profileName !== null) ctx.provide('profileContext', { name: profileName, dir: '/synthetic-companion' });
-  await ctx.plugin(sessionSdk.default);
-  return { ctx, source, invoke: (method, request, extra = {}) => ctx.typertGateway.invoke({ namespace: 'companion', method, args: { request, ...extra }, signal: new AbortController().signal }) };
+  await mountSessionStore(ctx);
+  const peer = ownerPeer(ctx);
+  return { ctx, source, peer, invoke: (method, request, extra = {}) => ctx.typertGateway.invoke({ namespace: 'companion', method, args: { request, ...extra }, peer, signal: new AbortController().signal }) };
 }
 
 test('headers alone grant membership and scalar metadata never exposes private fields', () => {

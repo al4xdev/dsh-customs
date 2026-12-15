@@ -5,9 +5,11 @@ const HOUR = 3600000;
 function fixture() {
   let time = 0;
   const agent = { id: 'root', status: 'running', session: { id: 'root', header: {} } };
-  const state = { goal: { id: 'goal', phase: 'active', activation: 'armed', createdAt: -100 * HOUR }, live: agent, roots: [agent] };
-  const agents = { get: id => id === 'root' ? state.live : undefined, roots: () => state.roots };
-  const runtime = new ActiveGoalRuntime({ get: () => state.goal }, agents, () => time);
+  const state = { goal: { id: 'goal', phase: 'active', activation: 'armed', createdAt: -100 * HOUR }, live: agent,
+    subagents: { rootOf: caller => caller } };
+  // DSH 0.3 agents service: live lookup only; tree roots come from the subagent service.
+  const agents = { get: id => id === 'root' ? state.live : undefined, list: () => [state.live] };
+  const runtime = new ActiveGoalRuntime({ get: () => state.goal }, agents, () => time, () => state.subagents);
   const event = (type, data = {}) => runtime.event(agent.session, { type, data, time: Date.now() });
   const tick = amount => { time += amount; };
   const start = () => { agent.status = 'running'; runtime.status(agent); event('step/start'); };
@@ -94,11 +96,18 @@ test('current runtime status wins over a stale idle notification', () => {
   assert.equal(f.runtime.snapshot(f.agent).elapsed, 2 * HOUR);
 });
 
-test('runtime ownership, live identity and disposal fence resumed forks and old instances', () => {
-  const f = fixture(); f.agent.session.header.origin = 'subagent'; f.start(); f.tick(HOUR);
-  assert.equal(f.runtime.snapshot(f.agent).elapsed, HOUR, 'a resumed fork root is eligible');
-  f.state.roots = []; assert.equal(f.runtime.snapshot(f.agent), null);
-  f.state.roots = [f.agent];
+test('runtime ownership, live identity and disposal fence delegated agents and old instances', () => {
+  const f = fixture(); f.start(); f.tick(HOUR);
+  assert.equal(f.runtime.snapshot(f.agent).elapsed, HOUR, 'an ordinary live agent is its own root');
+  // A managed delegate resolves to its tree's root; an unmanaged one or a stale instance throws.
+  f.state.subagents = { rootOf: () => ({ id: 'lead' }) }; assert.equal(f.runtime.snapshot(f.agent), null);
+  f.state.subagents = { rootOf: () => { throw new Error('agent has no active runtime owner'); } };
+  assert.equal(f.runtime.snapshot(f.agent), null);
+  // Without the subagent service the header decides: a delegated Session is never a root.
+  f.state.subagents = undefined; f.start(); f.tick(HOUR);
+  assert.equal(f.runtime.snapshot(f.agent).elapsed, HOUR, 'no subagent service: the header origin decides');
+  f.agent.session.header.origin = 'subagent'; assert.equal(f.runtime.snapshot(f.agent), null);
+  f.agent.session.header.origin = 'cli'; f.state.subagents = { rootOf: caller => caller };
   const replacement = { ...f.agent, session: { ...f.agent.session } }; f.state.live = replacement;
   assert.equal(f.runtime.snapshot(f.agent), null);
   assert.equal(f.runtime.snapshot(replacement), null);

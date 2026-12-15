@@ -18,6 +18,7 @@ export function assertSnapshot(checkpoint, snapshot, { allowResumeSeed = false }
   if (snapshot.header.id !== checkpoint.sessionId || snapshot.header.cwd !== checkpoint.cwd || snapshot.headerHash !== checkpoint.log.headerHash || !(unchanged || seeded)) throw new Error('Session log changed since the bridge checkpoint');
   const fold = foldExecution(snapshot.header, snapshot.events);
   if (fold.openTurn || fold.preset !== checkpoint.execution.preset || hashValue(fold.model) !== hashValue(checkpoint.execution.model)) throw new Error('Durable execution context changed');
+  if (fold.team) throw new Error('Agent Teams is on for this session; resume is admitted only while it is off');
   if (fold.sandbox !== undefined && fold.sandbox !== checkpoint.execution.policies.sandbox || fold.approval !== undefined && fold.approval !== checkpoint.execution.policies.approval) throw new Error('Durable policy changed');
 }
 export async function preflightResume(ctx, { sessionId, text, root = DEFAULT_ROOT, signal } = {}) {

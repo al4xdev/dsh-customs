@@ -1,5 +1,5 @@
 import { resolveHost } from '../../../plugins/common.mjs';
-import { createNativeGoals, parseNativeGoalRequest } from './source.mjs';
+import { createNativeGoals, isOwnerPeer, parseNativeGoalRequest } from './source.mjs';
 const [{ scopeOf, scopeChainOf }, { symbols }, { TypertRemoteService, RemoteError }] = await Promise.all([
   import(resolveHost('@deepseek-ai/dsh-scope')), import(resolveHost('@deepseek-ai/cordis')),
   import(resolveHost('@deepseek-ai/dsh-typert-protocol')),
@@ -34,7 +34,8 @@ export class CompanionNativeGoalsService extends TypertRemoteService {
   async invokeNative(method, request, signal) {
     const invocation = this.ctx.invocation;
     if (!invocation || invocation.service !== 'companionNativeGoals' || invocation.request.namespace !== 'nativeGoals' ||
-        invocation.request.method !== method || invocation.peer !== this.ctx.connection.operator) {
+        // DSH 0.3: no Connection operator; the Gateway hands each call its admitted Peer (see isOwnerPeer).
+        invocation.request.method !== method || !isOwnerPeer(invocation.peer, this.ctx[Symbol.for('cordis.root')], scopeOf)) {
       throw new RemoteError('nativeGoals/operator-required', 'An authenticated operator invocation is required.', {});
     }
     const result = await this.source.dispatch(`nativeGoals/${method}`, { args: { request } }, signal, invocation.peer);

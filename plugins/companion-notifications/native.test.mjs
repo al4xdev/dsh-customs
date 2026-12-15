@@ -12,7 +12,7 @@ test('actual SDK GoalService completion event, native CAS races, replay/reload d
   const f = await fixture();
   try {
     const h = await f.create(); const agent = h.agent;
-    const { agentEvents } = await load('dsh-agent');
+    const { agentEvents, agentCarrier } = await load('dsh-agent');
     let event;
     f.app.on('goal/changed', payload => { event = payload; });
     let goal = f.app.goals.create(agent, { objective: 'OWN SENSITIVE OBJECTIVE MUST NEVER ENTER MOCK', maxGoalRounds: 4 });
@@ -51,9 +51,11 @@ test('actual SDK GoalService completion event, native CAS races, replay/reload d
     const other = (await f.create('other')).agent;
     let foreign = f.app.goals.create(other, { objective: 'own foreign' });
     f.app.goals.complete(other, ref(foreign));
-    // Even forged re-routing to the matching listener fails exact Agent/source checks.
-    agentEvents(f.app, agent).emit('goal/changed', { ...completed, agent: other });
-    agentEvents(f.app, agent).emit('goal/changed', { ...completed, agent: { ...agent } });
+    // Even forged re-routing to the matching listener fails exact Agent/source checks. agentEvents
+    // always overwrites payload.agent with its subject (dsh-agent/src/dispatch.ts), so the forgery
+    // names the foreign subject and routes it through this agent's scope carrier.
+    agentEvents(f.app, other, agentCarrier(agent)).emit('goal/changed', completed);
+    agentEvents(f.app, { ...agent }, agentCarrier(agent)).emit('goal/changed', completed);
     let next = f.app.goals.create(agent, { objective: 'next native goal' });
     agentEvents(f.app, agent).emit('goal/changed', completed);
     assert.equal(sink.read().events.length, 1);

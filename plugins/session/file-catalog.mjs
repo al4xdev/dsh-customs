@@ -25,6 +25,11 @@ function generation(name) {
 function classify(header) {
   if (header.agentPreset === 'companion') return 'companion';
   if (header.origin === 'subagent' || header.delegationDepth > 0) return 'subagent';
+  // DSH 0.3 (format v4) adds two origins (dsh-session types.ts SessionOrigin): a `side`
+  // conversation forked from another Session, which the SDK's own session list leaves out like a
+  // subagent (dsh-api-session-controller list.ts), and a `rewind` child, listed like an ordinary
+  // Session, so it stays `main`.
+  if (header.origin === 'side') return 'side';
   if (header.delegationDepth === 0) return 'main';
   return 'unknown';
 }

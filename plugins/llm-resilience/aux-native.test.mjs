@@ -176,8 +176,12 @@ test('native manual compaction retries alternate-provider inference but commits 
       : [text('Useful checkpoint.'), { type: 'usage', usage: { inputTokens: 100, outputTokens: 3, totalTokens: 103 } }, finish()]);
   });
   try {
-    for (const name of ['dsh-session', 'dsh-session-projection', 'dsh-agent', 'dsh-system-prompt', 'dsh-tools', 'dsh-token-meter']) await h.ctx.plugin((await load(name)).default);
-    await h.ctx.plugin((await load('dsh-agent-loop')).default, { agents: [], maxParallelToolCalls: 1 });
+    // DSH 0.3: the store left dsh-session for dsh-session-store, Sessions are built through
+    // ctx.sessionData (in memory: no persistence backend), projections inject sessionData, tools
+    // dispatch through a root registry (a module plugin), and agent-loop rejects any `agents` key.
+    for (const name of ['dsh-session-store', 'dsh-session-data-persisted', 'dsh-session-projection', 'dsh-agent', 'dsh-system-prompt', 'dsh-tools', 'dsh-token-meter']) await h.ctx.plugin((await load(name)).default);
+    await h.ctx.plugin(await load('dsh-tool-registry-native'));
+    await h.ctx.plugin((await load('dsh-agent-loop')).default, { maxParallelToolCalls: 1 });
     await h.ctx.plugin((await load('dsh-compaction-basic')).default, { auto: false, summarizationProvider: 'alternate-summary', summarizationModel: 'model', maxTokens: 128 });
     const { agent } = await h.ctx.agents.create({ sessionId: 'aux-native-manual-compaction', agentOptions: { provider: 'native-fixture', model: 'model' }, meta: { cwd: process.cwd() } });
     agent.session.append('request/header', { reason: 'fixture', header: { config: { provider: 'native-fixture', model: 'model' } } });

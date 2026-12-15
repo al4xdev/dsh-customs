@@ -14,6 +14,9 @@ const { Context } = await import(require.resolve('@deepseek-ai/cordis'));
 const { createScope, scopeTarget } = await import(require.resolve('@deepseek-ai/dsh-scope'));
 const { ToolRuntime } = await import(require.resolve('@deepseek-ai/dsh-tools'));
 const { SystemPrompt } = await import(require.resolve('@deepseek-ai/dsh-system-prompt'));
+const { default: SessionData } = await import(require.resolve('@deepseek-ai/dsh-session-data-persisted'));
+const { default: Projections } = await import(require.resolve('@deepseek-ai/dsh-session-projection'));
+const nativeRegistry = await import(require.resolve('@deepseek-ai/dsh-tool-registry-native'));
 const mcp = await nativeMcp();
 const stub = fileURLToPath(new URL('./stub.mjs', import.meta.url));
 async function fixture(directory = tmpdir()) {
@@ -30,8 +33,14 @@ function server(extra = {}) { return { command: process.execPath, args: [stub], 
 async function config(root, servers) { await writeFile(join(root, '.agents', 'mcp.json'), JSON.stringify({ mcpServers: servers })); }
 async function nativeWorld() {
   const ctx = new Context();
+  // DSH 0.3: the system prompt injects sessionProjections, which inject sessionData (in memory here:
+  // no persistence backend); ToolRuntime's `mode` was removed, and a native root registry
+  // (dsh-tool-registry-native) offers each Agent scope its registrations instead.
+  await ctx.plugin(SessionData);
+  await ctx.plugin(Projections);
   await ctx.plugin(SystemPrompt);
-  await ctx.plugin(ToolRuntime, { mode: 'native' });
+  await ctx.plugin(ToolRuntime);
+  await ctx.plugin(nativeRegistry);
   assert.ok(ctx.tools, 'native tools service must be active');
   return ctx;
 }

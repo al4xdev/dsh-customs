@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { resolveHost } from '../common.mjs';
 import { longGoalContext, registerLongGoalContext, LONG_GOAL_THRESHOLD_MS, LONG_GOAL_CONTEXT } from './long-running-context.mjs';
 const { Context } = await import(resolveHost('@deepseek-ai/cordis'));
+const { SystemPrompt } = await import(resolveHost('@deepseek-ai/dsh-system-prompt'));
 const HOUR = 3600000;
 const plans = [
   { category: 'tasks', status: 'approved' },
@@ -45,7 +46,7 @@ async function fixture({ withGoals = true, withContext = true, withAgents = true
   const ctx = new Context();
   const agent = { id: 'root', status: 'running', session: { id: 'root', header: {} } };
   const state = { goal: { id: 'goal', phase: 'active', activation: 'armed', createdAt: Date.now() - 100 * HOUR }, time: 0 };
-  const agents = { get: id => id === agent.id ? agent : undefined, roots: () => [agent] };
+  const agents = { get: id => id === agent.id ? agent : undefined, list: () => [agent] };
   const goals = { get: () => state.goal };
   const entries = [];
   if (withAgents) ctx.provide('agents', agents);
@@ -55,8 +56,10 @@ async function fixture({ withGoals = true, withContext = true, withAgents = true
   });
   const scope = registerLongGoalContext(ctx, list, { now: () => state.time });
   await new Promise(resolve => setImmediate(resolve));
+  // Like SystemPrompt.assemble: registered contexts are resolved for the agent, then the waterfall runs.
   const assemble = (contexts = entries) => {
-    const assembly = { sections: [], contexts, tools: [] };
+    const assembly = { sections: [], tools: [], contexts: contexts.map(entry =>
+      ({ name: entry.name, text: typeof entry.text === 'function' ? entry.text({ agent }) : entry.text })) };
     return ctx.waterfall('system-prompt/assemble', assembly, { agent }, () => Promise.resolve(assembly));
   };
   const event = (type, data = {}) => ctx.emit('session/event', agent.session, { type, data });
@@ -83,7 +86,8 @@ test('assembly uses active execution, refreshes one snapshot and respects suppre
     assert.match((await f.assemble()).contexts[0].text, /execution: 5h 0m.*Open tasks.*: 4\.$/);
     current = []; assert.match((await f.assemble()).contexts[0].text, /Open tasks.*: 0\.$/);
     assert.deepEqual((await f.assemble([])).contexts, []); assert.equal(reads, 2);
-    assert.equal(f.entries[0].text, '', 'does not mutate the registered context');
+    assert.equal(f.entries[0].text({ agent: f.agent }), '', 'an assembly without the context clears the agent text');
+    assert.equal(f.entries[0].text({ agent: { id: 'other' } }), '', 'the text belongs to the assembling agent');
   } finally { await f.scope.dispose(); }
 });
 
@@ -163,7 +167,9 @@ test('capability arrival activates the optional feature; disposal removes observ
     assert.equal(f.entries.length, 1);
     f.start(); f.tick(5 * HOUR); assert.match((await f.assemble()).contexts[0].text, /execution: 5h 0m/);
     await f.scope.dispose();
-    assert.equal((await f.assemble()).contexts[0].text, '');
+    // The fake prompt keeps the disposed entry (the real service drops it with the scope);
+    // what matters here is that no assembly listener fills the context any more.
+    assert.equal((await f.assemble([{ name: LONG_GOAL_CONTEXT, order: 0, text: '' }])).contexts[0].text, '');
   } finally { await f.scope.dispose(); }
 });
 
@@ -184,4 +190,35 @@ test('native ordering renders settled time before the NEXT step starts, excludin
     f.event('step/start'); f.tick(HOUR); f.event('step/end');
     assert.match((await f.assemble()).contexts[0].text, /execution: 6h 0m/);
   } finally { await f.scope.dispose(); }
+});
+
+// DSH 0.3 re-resolves registered contexts from their provider before each model request
+// (SystemPrompt.refreshContext from the agent loop's step), so the text the model gets is the
+// provider's, not what the assembly waterfall wrote. Uses the real SystemPrompt service.
+test('the real system prompt keeps the notice through refreshContext before the request', async () => {
+  const ctx = new Context();
+  ctx.provide('sessionProjections', { register: () => Promise.resolve({ stateOf: () => undefined }) });
+  await ctx.plugin(SystemPrompt, {});
+  const agent = { id: 'root', status: 'running', session: { id: 'root', header: { origin: 'cli' } } };
+  const other = { id: 'other', status: 'running', session: { id: 'other', header: { origin: 'cli' } } };
+  const live = new Map([[agent.id, agent], [other.id, other]]);
+  const state = { goal: { id: 'goal', phase: 'active', activation: 'armed' }, time: 0 };
+  ctx.provide('agents', { get: id => live.get(id), list: () => [...live.values()] });
+  ctx.provide('goals', { get: () => state.goal });
+  const scope = registerLongGoalContext(ctx, async () => plans, { now: () => state.time });
+  await new Promise(resolve => setImmediate(resolve));
+  const notice = async target => {
+    const assembly = await ctx.systemPrompt.assemble({ agent: target });
+    const refreshed = ctx.systemPrompt.refreshContext(assembly, { agent: target });
+    return refreshed.contexts.find(entry => entry.name === LONG_GOAL_CONTEXT)?.text;
+  };
+  try {
+    ctx.emit('agent/status', { agent, status: 'running' });
+    ctx.emit('session/event', agent.session, { type: 'step/start', data: {} });
+    state.time += 5 * HOUR;
+    assert.equal(await notice(agent), 'Continuous autonomous execution: 5h 0m. Open tasks in this project (not closed): 4.');
+    assert.equal(await notice(other), '', 'another agent never sees this agent notice');
+    state.goal = { ...state.goal, phase: 'paused' };
+    assert.equal(await notice(agent), '', 'a later assembly replaces the notice');
+  } finally { await scope.dispose(); }
 });

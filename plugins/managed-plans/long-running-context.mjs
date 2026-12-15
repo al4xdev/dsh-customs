@@ -21,7 +21,7 @@ export function registerLongGoalContext(ctx, listPlans, { now } = {}) {
   return ctx.inject(['agents', 'goals', 'systemPrompt'], scoped => {
     const prompt = scoped.get('systemPrompt');
     if (typeof prompt?.context !== 'function' || typeof prompt?.getContextOrder !== 'function') return;
-    const runtime = new ActiveGoalRuntime(scoped.get('goals'), scoped.get('agents'), now);
+    const runtime = new ActiveGoalRuntime(scoped.get('goals'), scoped.get('agents'), now, () => scoped.get('subagents'));
     const safely = operation => (...args) => { try { operation(...args); } catch { /* Optional telemetry is fail-closed. */ } };
     scoped.on('session/event', safely((session, event) => runtime.event(session, event)));
     scoped.on('agent/status', safely(({ agent }) => runtime.status(agent)));
@@ -45,16 +45,27 @@ export function registerLongGoalContext(ctx, listPlans, { now } = {}) {
       try { return await next(); }
       finally { safely(() => runtime.endWait(request.agent, token))(); }
     }, { prepend: true });
+    // Context text callbacks are synchronous; catalog reads belong in assembly's async
+    // waterfall, which leaves its result here for the agent. DSH 0.3 re-resolves registered
+    // contexts from this callback before every model request (SystemPrompt.refreshContext,
+    // called from the agent loop's step), replacing what the waterfall wrote into the
+    // assembly, so the callback, not the waterfall, has to supply the text. A single
+    // snapshot is replaced, never queued into the inbox.
+    const latest = new WeakMap();
     prompt.context({ name: LONG_GOAL_CONTEXT,
-      order: prompt.getContextOrder('SANDBOX_POLICY') + 1, text: '' });
-    // Context text callbacks are synchronous; catalog reads belong in assembly's
-    // async waterfall. A single snapshot is replaced, never queued into the inbox.
-    scoped.on('system-prompt/assemble', async (_assembly, { agent }, next) => {
+      order: prompt.getContextOrder('SANDBOX_POLICY') + 1,
+      text: ({ agent } = {}) => (agent && latest.get(agent)) || '' });
+    scoped.on('system-prompt/assemble', async (_assembly, { agent } = {}, next) => {
       const assembly = await next();
-      if (!assembly.contexts.some(entry => entry.name === LONG_GOAL_CONTEXT)) return assembly;
+      const present = assembly.contexts.some(entry => entry.name === LONG_GOAL_CONTEXT);
       let text = '';
-      try { text = await longGoalContext(runtime, agent, listPlans); }
-      catch { /* Never break assembly or invent a task count on optional failures. */ }
+      if (present) {
+        try { text = await longGoalContext(runtime, agent, listPlans); }
+        catch { /* Never break assembly or invent a task count on optional failures. */ }
+      }
+      // Every assembly replaces the agent's text, so a skipped or failed one cannot resurface an older notice.
+      if (agent) { if (text) latest.set(agent, text); else latest.delete(agent); }
+      if (!present) return assembly;
       return { ...assembly, contexts: assembly.contexts.map(entry =>
         entry.name === LONG_GOAL_CONTEXT ? { ...entry, text } : entry) };
     });

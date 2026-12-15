@@ -2,29 +2,38 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createNativeGoals } from './source.mjs';
 
-function fixture({ tracing = false, missingOperatorUid = false } = {}) {
+// DSH 0.3 root key (cordis/src/utils.ts `symbols.root`); `ctx.root` no longer exists.
+const ROOT = Symbol.for('cordis.root');
+function fixture({ tracing = false } = {}) {
   const original = Symbol('public-cordis-original-fixture');
   let time = 1000, sequence = 0;
   const scope = {};
-  const peer = { id: 'operator', ctx: { fiber: { uid: 2 } } };
+  // 0.3 Peer shape (dsh-client-connection/src/peer.ts): owner principal, lifetime signal, and a scope
+  // context whose key is the Peer itself. Connection carries no operator Peer any more.
+  const lifetime = new AbortController();
+  const peer = { id: 'operator', principal: { kind: 'owner' }, signal: lifetime.signal, ctx: { fiber: { uid: 2 } } };
+  peer.ctx.scope = peer;
   const profile = { name: 'companion' };
-  const connection = { operator: peer };
-  const calls = [];
+  const connection = {};
+  const calls = [], stopped = new Set();
   const agent = { id: 'session-own', ctx: { scope }, status: 'idle', session: {
     id: 'session-own', header: { id: 'session-own', agentPreset: 'companion', isSeeded: false },
   } };
   const goal = { id: 'goal-own', revision: 2, objective: 'Authored fixture', phase: 'paused', activation: 'disarmed', maxGoalRounds: 4, roundsStarted: 1 };
   const agents = new Map([[agent.id, agent]]);
-  let roots = [agent];
+  let listed = [agent];
   const values = () => ({ goal: goal.id ? { goal: Object.fromEntries(Object.entries(goal).filter(([k]) => !['activation', 'roundsStarted'].includes(k))),
     roundsStarted: goal.roundsStarted, createdAt: 1, updatedAt: 2 } : null, todos: [{ content: 'Fixture task', status: 'in_progress' }] });
   const services = {
     profileContext: profile, connection,
-    agents: { get: id => agents.get(id), roots: () => roots },
+    agents: { get: id => agents.get(id), list: () => listed },
     goals: { get: current => { assert.equal(agents.get(current.id), current); return goal.id ? { ...goal } : undefined; },
       pause(current, ref) { mutate(current, ref, 'pause', 'paused', 'disarmed'); },
       resume(current, ref) { mutate(current, ref, 'resume', 'active', 'armed'); } },
-    sessionProjections: { snapshot: (session, keys) => { assert.deepEqual(keys, ['goal', 'todos']); assert.equal(session, agents.get(session.id).session); return { asOfSeq: 5, values: values() }; } },
+    sessionProjections: { getProjections: (session, keys) => {
+      assert.deepEqual(keys, ['goal', 'todos']); assert.equal(session, agents.get(session.id).session);
+      return { asOfSeq: 5, values: values(), meta: Object.fromEntries(['goal', 'todos'].map(key => [key, { seq: 5, stateVersion: 1, registered: true, error: stopped.has(key) }])) };
+    } },
     agentPresets: { composedPreset: () => 'companion' },
     sessionPersistence: new Proxy({}, { get() { assert.fail('No persistence/history/loader reads allowed'); } }),
   };
@@ -35,17 +44,16 @@ function fixture({ tracing = false, missingOperatorUid = false } = {}) {
   const ctx = { get: key => tracing && key !== 'profileContext' && services[key] ? new Proxy(services[key], {
     get: (target, name) => name === original ? target : Reflect.get(target, name),
   }) : services[key], scope };
-  ctx.fiber = { uid: 1 }; ctx.root = { fiber: { uid: 0 }, get: ctx.get };
-  Object.assign(peer.ctx, { root: ctx.root, get: ctx.get });
-  if (missingOperatorUid) delete peer.ctx.fiber.uid;
+  ctx.fiber = { uid: 1 }; ctx[ROOT] = { fiber: { uid: 0 }, get: ctx.get };
+  Object.assign(peer.ctx, { [ROOT]: ctx[ROOT], get: ctx.get });
   const source = createNativeGoals(ctx, { scopeOf: context => context.scope, scopeChainOf: key => key ? [key] : [],
     identityOf: value => value?.[original] ?? value, now: () => time, mint: () => `fixture-${++sequence}` });
   const invoke = (method, request, sender = peer, signal) => source.dispatch(`nativeGoals/${method}`, { args: { request } }, signal, sender);
   async function capture() { const response = await invoke('read', { sessionId: agent.id, generation: 7 }); assert.equal(response.ok, true); return response.value; }
   const request = row => ({ sessionId: row.sessionId, goalId: row.projections.goal.goal.id, revision: row.projections.goal.goal.revision,
     sourceId: row.sourceId, incarnation: row.incarnation, generation: row.generation, permit: row.permit, action: 'resume' });
-  return { source, ctx, services, agent, agents, peer, profile, goal, calls, invoke, capture, request,
-    advance: amount => { time += amount; }, setRoots: value => { roots = value; } };
+  return { source, ctx, services, agent, agents, peer, profile, goal, calls, invoke, capture, request, stopped,
+    advance: amount => { time += amount; }, setRoots: value => { listed = value; }, disposePeer: () => lifetime.abort() };
 }
 
 test('one real current goal plus independent native TODO; no projection activation invented', async () => {
@@ -86,7 +94,7 @@ for (const [name, modify] of Object.entries({
   'no longer root': f => { f.setRoots([]); }, 'foreign preset': f => { f.agent.session.header.agentPreset = 'other'; },
   'subagent': f => { f.agent.session.header.origin = 'subagent'; }, 'seed': f => { f.agent.session.header.isSeeded = true; },
   'scope': f => { f.agent.ctx.scope = {}; }, 'profile source': f => { f.services.profileContext = { name: 'companion' }; },
-  'connection source': f => { f.services.connection = { operator: f.peer }; },
+  'connection source': f => { f.services.connection = {}; },
   'goal service source': f => { f.services.goals = { ...f.services.goals }; },
   'projection service source': f => { f.services.sessionProjections = { ...f.services.sessionProjections }; },
 })) test(`control rejects ${name} without native effect`, async () => {
@@ -136,6 +144,11 @@ test('public tracing proxy identity changes do not invalidate the exact provider
   const f = fixture({ tracing: true }); const request = f.request(await f.capture());
   assert.equal((await f.invoke('control', request)).ok, true); assert.deepEqual(f.calls, ['resume']);
 });
+test('stopped native projection unit fails read closed instead of serving its frozen prefix', async () => {
+  const f = fixture(); f.stopped.add('todos');
+  const result = await f.invoke('read', { sessionId: f.agent.id, generation: 1 });
+  assert.equal(result.ok, false); assert.equal(result.error.code, 'nativeGoals/projections-unavailable');
+});
 test('host-only push ownership resolver is live/operator/scope fenced and closed on withdrawal', () => {
   const f = fixture();
   assert.equal(f.source.ownsSession(f.agent.id, f.peer), true);
@@ -149,15 +162,18 @@ test('errors cannot leak objective/private exception; reply is sanitized', async
   assert.equal(result.ok, false); assert.equal(JSON.stringify(result).includes('SECRET'), false);
 });
 
+// 0.3 has no operator Peer to pin at assembly (its context/fiber/object replacement rows are gone):
+// every call's own Peer must be a live, genuine owner Peer of this root.
 for (const [name, invalidate] of [
-  ['operator UID null', f => { f.peer.ctx.fiber.uid = null; }],
+  ['owner Peer UID null', f => { f.peer.ctx.fiber.uid = null; }],
+  ['owner Peer UID missing', f => { delete f.peer.ctx.fiber.uid; }],
+  ['owner Peer disposed', f => { f.disposePeer(); }],
+  ['non-owner principal', f => { f.peer.principal = { kind: 'share-viewer' }; }],
+  ['Peer not its own scope key', f => { f.peer.ctx.scope = {}; }],
   ['owner UID null', f => { f.ctx.fiber.uid = null; }],
-  ['root UID null', f => { f.ctx.root.fiber.uid = null; }],
-  ['operator context replaced', f => { f.peer.ctx = { ...f.peer.ctx }; }],
-  ['operator fiber replaced with same numeric UID', f => { f.peer.ctx.fiber = { uid: 2 }; }],
+  ['root UID null', f => { f.ctx[ROOT].fiber.uid = null; }],
   ['owner fiber replaced with same numeric UID', f => { f.ctx.fiber = { uid: 1 }; }],
-  ['operator root replaced', f => { f.peer.ctx.root = { ...f.ctx.root }; }],
-  ['operator object replaced', f => { f.services.connection.operator = { ...f.peer }; }],
+  ['Peer of another root', f => { f.peer.ctx[ROOT] = { ...f.ctx[ROOT] }; }],
 ]) test(`pinned public lifetime rejects ${name} for read/catalog/control and ownership`, async () => {
   const f = fixture(), request = f.request(await f.capture()); invalidate(f);
   for (const [method, input] of [['read', { sessionId: f.agent.id, generation: 7 }], ['catalog', { sessionIds: [f.agent.id] }], ['control', request]]) {
@@ -166,8 +182,10 @@ for (const [name, invalidate] of [
   }
   assert.equal(f.source.ownsSession(f.agent.id, f.peer), false); assert.deepEqual(f.calls, []);
 });
-test('missing UID at source assembly never defaults to a later numeric UID', async () => {
-  const f = fixture({ missingOperatorUid: true }); f.peer.ctx.fiber.uid = 2;
-  const result = await f.invoke('read', { sessionId: f.agent.id, generation: 7 });
-  assert.equal(result.ok, false); assert.equal(result.error.code, 'nativeGoals/operator-required'); assert.deepEqual(f.calls, []);
+test('a second live owner Peer cannot consume the permit another Peer read', async () => {
+  const f = fixture(), request = f.request(await f.capture());
+  const second = { ...f.peer, id: 'second-owner', ctx: { ...f.peer.ctx } }; second.ctx.scope = second;
+  assert.equal(f.source.ownsSession(f.agent.id, second), true);
+  const result = await f.invoke('control', request, second);
+  assert.equal(result.ok, false); assert.equal(result.error.code, 'nativeGoals/stale-control'); assert.deepEqual(f.calls, []);
 });

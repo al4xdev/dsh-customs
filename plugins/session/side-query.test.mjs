@@ -9,7 +9,7 @@ import { discoverBridges, sendBridge, sideQueryBridge } from './bridge-client.mj
 import { exchange } from './bridge-transport.mjs';
 import { grantPayload, readKey, sideGrantPayload, signGrant, signSideGrant, verifyGrant, verifySideGrant } from './bridge-security.mjs';
 import { signCreateGrant, verifyCreateGrant } from '../session-create/profile-protocol.mjs';
-import { collectRecentActivity, openStepToolCallIds, parseRecapResponse, splitUnresolvedToolCalls, wrapSideQuestion } from './side-query.mjs';
+import { collectRecentActivity, openStepToolCallIds, parseRecapResponse, splitUnresolvedToolCalls, systemText, wrapSideQuestion } from './side-query.mjs';
 import { createController } from './controller.mjs';
 import { parseRequest } from './contracts.mjs';
 import { CANONICAL_OPERATIONS, SESSION_TOOL_DESCRIPTION, SESSION_TOOL_PARAMETERS } from './tool-contract.mjs';
@@ -89,6 +89,14 @@ test('recap borrows the system text, sends only the recent excerpt and parses ti
   assert.match(request.messages[0].content[0].text, /Activity excerpt:\nuser: fix the build\nassistant: trying again$/);
   assert.equal(collectRecentActivity([{ type: 'user/message', data: { content: 'x'.repeat(9000) } }]).length, 'user: '.length + 6000);
   assert.deepEqual(parseRecapResponse('plain words'), { summary: 'plain words' });
+});
+
+test('borrowed system text keeps the 0.3 head and its later section deltas, one block per section', () => {
+  const head = { role: 'system', content: [{ type: 'text', text: 'Identity. ' }, { type: 'text', text: '  Tool guidance.' }] };
+  const delta = { role: 'system', content: [{ type: 'text', text: 'The earlier instructions from x no longer apply.' }] };
+  assert.equal(systemText([head, text('user', 'hi'), delta, { role: 'system', content: [] }]),
+    'Identity.\n\nTool guidance.\n\nThe earlier instructions from x no longer apply.');
+  assert.equal(systemText([text('user', 'only')]), undefined);
 });
 
 test('MAC domains are separate: side grants never verify as send/create grants, nor send grants as side grants', async t => {

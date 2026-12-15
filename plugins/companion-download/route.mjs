@@ -33,7 +33,13 @@ function cleanAuthority(req, publicOrigin, localHost) {
 /** No auth-cookie exception is installed here: this owns only an opaque non-/api route. */
 export function createDownloadRoute(registry, { origin, localHost } = {}) {
   httpsOrigin(origin);
-  return Object.freeze({ kind: 'prefix', path: PREFIX, async handler(req, res) {
+  // 0.3 routes default to auth 'required' and admit before the handler
+  // (dsh-host-webserver/src/index.ts WebRoute.auth, handle()). The link is a
+  // bearer capability the owner approved as usable by anyone who receives it,
+  // and the 3082 proxy never forwards cookies (proxy.mjs), so it stays
+  // anonymous as it was on 0.2: the one-shot ticket is the authority, and the
+  // carrier guard plus cleanAuthority still fence Host/Origin first.
+  return Object.freeze({ kind: 'prefix', path: PREFIX, auth: 'anonymous', async handler(req, res) {
     if (!cleanAuthority(req, origin, localHost)) return reply(req, res, 403, 'download-refused');
     const match = typeof req.url === 'string' && req.url.match(/^\/companion-download\/([A-Za-z0-9_-]{43})$/);
     if (!match || !TICKET.test(match[1])) return reply(req, res, 404, 'download-unavailable');

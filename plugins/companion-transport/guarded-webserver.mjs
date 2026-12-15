@@ -1,6 +1,4 @@
-import { STATUS_CODES } from 'node:http';
 import { createRequire } from 'node:module';
-import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { PUBLIC_ORIGIN, classifyRequest } from './origin-policy.mjs';
 import { classifyRequestBudget } from './request-budget.mjs';
@@ -8,6 +6,10 @@ import { DSH_CLI_PACKAGE } from '../session/host-paths.mjs';
 
 const sdk = createRequire(DSH_CLI_PACKAGE);
 const { WebServer: NativeWebServer } = await import(pathToFileURL(sdk.resolve('@deepseek-ai/dsh-host-webserver')).href);
+// The guard below hangs on 0.3 seams (`webserver/request`, route `auth`) that a
+// 0.2 carrier never calls: there it would serve unguarded. `readResource`
+// shipped with them, so its absence marks a carrier this module cannot fence.
+if (typeof NativeWebServer?.prototype?.readResource !== 'function') throw new Error('companion-transport/admission-carrier-required');
 
 export { NativeWebServer };
 export const name = 'companion-guarded-webserver';
@@ -29,10 +31,14 @@ function rejectHttp(res, rejection) {
   res.end(body);
 }
 
-function rejectUpgrade(socket, rejection) {
-  const body = rejection.code;
-  const reason = STATUS_CODES[rejection.status];
-  socket.end(`HTTP/1.1 ${rejection.status} ${reason}\r\nConnection: close\r\nContent-Type: text/plain; charset=utf-8\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\nContent-Length: ${Buffer.byteLength(body)}\r\n\r\n${body}`);
+// A 0.3 route `auth` selector receives WebAuthRequest, not the IncomingMessage
+// (dsh-host-webserver/src/index.ts WebAuthRequest, upgrade dispatch ~L700-728):
+// `headers` is the same Node object, but rawHeaders and the raw request target
+// are gone. Node keeps the first of duplicate Host lines, so the upgrade fence
+// cannot count them, and the path check sees the target as native routing
+// parsed it. The HTTP fence below still reads the real IncomingMessage.
+function upgradeView(request) {
+  return { headers: request.headers, method: request.method, url: request.url.pathname + request.url.search };
 }
 
 /** Native provider replacement, not an additional listener or authentication owner. */
@@ -40,6 +46,21 @@ export class GuardedWebServer extends NativeWebServer {
   constructor(ctx, config) {
     if (foreignProfile(ctx)) throw new Error('companion-profile-required');
     super(ctx, config);
+    const provider = this;
+    // 0.3 admits a request (route `auth` -> `webserver/authorize` bail -> Token)
+    // before it calls a route or fallback handler, so wrapping handlers can no
+    // longer refuse first. The `webserver/request` waterfall runs before named
+    // routing, the fallback, admission and Token's own `/?token=` exchange
+    // (dsh-host-webserver/src/index.ts ~L609-664,
+    // dsh-host-authentication-token/src/index.ts ~L96-106). `prepend` puts this
+    // listener ahead of every listener already registered; it is registered
+    // with the provider itself, before any plugin that injects `webServer`
+    // (cordis/src/events.ts register/waterfall). No SDK package prepends here.
+    ctx.on('webserver/request', (req, res, next) => {
+      const rejection = provider.rejection(req);
+      if (rejection) return rejectHttp(res, rejection);
+      return next();
+    }, { prepend: true });
   }
 
   rejection(req, upgrade = false) {
@@ -52,31 +73,19 @@ export class GuardedWebServer extends NativeWebServer {
     }) ?? classifyRequestBudget(req);
   }
 
-  register(route) {
-    const provider = this;
-    return super.register({ ...route, handler(req, res) {
-      const rejection = provider.rejection(req);
-      if (rejection) return rejectHttp(res, rejection);
-      return route.handler(req, res);
-    } });
-  }
-
   registerUpgrade(route) {
     const provider = this;
-    return super.registerUpgrade({ ...route, handler(req, socket, head) {
-      const rejection = provider.rejection(req, true);
-      if (rejection) return rejectUpgrade(socket, rejection);
-      return route.handler(req, socket, head);
+    const declared = route.auth ?? 'required';
+    // Upgrade admission precedes both the `webserver/upgrade` waterfall and the
+    // handler; the route's own selector is the only public step before it
+    // (`authPolicy` runs before the bail). A selector can only answer `deny`,
+    // which native writes as a fixed 403 "forbidden" with Cache-Control:
+    // no-store, so every upgrade refusal, budget ones included, is that 403.
+    // An admitted request keeps the route's declared policy, never anonymous.
+    return super.registerUpgrade({ ...route, auth(request) {
+      if (provider.rejection(upgradeView(request), true)) return 'deny';
+      return typeof declared === 'function' ? declared(request) : declared;
     } });
-  }
-
-  registerFallback(handler) {
-    const provider = this;
-    return super.registerFallback((req, res) => {
-      const rejection = provider.rejection(req);
-      if (rejection) return rejectHttp(res, rejection);
-      return handler(req, res);
-    });
   }
 }
 

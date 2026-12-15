@@ -29,16 +29,29 @@ function safeValue(value) {
   return JSON.parse(text);
 }
 
+// DSH 0.3 (Cordis 4.0.0-rc.12) removed `ctx.root`; the root is `ctx[Context.root]`, this global symbol
+// (dsh/docs/upgrade-guide/v0.2.2-rc.2/cordis-root-and-intercept-metadata, cordis/src/utils.ts `symbols.root`).
+const ROOT = Symbol.for('cordis.root');
+/**
+ * HUMAN authority on DSH 0.3. Connection no longer has one `operator` Peer: Token mints one Peer per
+ * browser login, API connect or in-process caller, all with principal `owner`
+ * (dsh-client-connection/src/rpc-host.ts `browserPeer`/`createPeer`, dsh-host-authentication-token/src/login-peers.ts),
+ * and the SDK authorizes by that principal (dsh-client-remote-connection/src/index.ts `requireOwner`).
+ * A live owner Peer of THIS root is the closest public evidence; permits stay bound to the exact Peer that read.
+ * A genuine Peer is its own scope key (`scopeOf(peer.ctx) === peer`, dsh-client-connection/src/peer.ts), so a
+ * structural copy carrying the same principal and context is still refused.
+ */
+export const isOwnerPeer = (peer, root, scopeOf) => peer?.principal?.kind === 'owner' && peer.signal?.aborted === false &&
+  !!root && peer.ctx?.[ROOT] === root && typeof scopeOf === 'function' && scopeOf(peer.ctx) === peer && integer(peer.ctx.fiber?.uid);
+
 /** UNUSED until the Parent stop gate. No persistence, loader, model tools, extra listener, or shadow goal/TODO. */
 export function createNativeGoals(ctx, { scopeOf, scopeChainOf, identityOf = value => value, now = Date.now, mint = randomUUID } = {}) {
-  const root = ctx.root, ownerFiber = ctx.fiber, rootFiber = root?.fiber;
+  const root = ctx[ROOT], ownerFiber = ctx.fiber, rootFiber = root?.fiber;
   const ownerUid = ownerFiber?.uid, rootUid = rootFiber?.uid;
   const profile = ctx.get('profileContext');
   const scope = scopeOf(ctx);
   const connection = ctx.get('connection');
-  if (profile?.name !== 'companion' || !scope || !connection?.operator || typeof scopeChainOf !== 'function') fail('scope-unavailable');
-  const operator = connection.operator, operatorContext = operator.ctx, operatorFiber = operatorContext?.fiber;
-  const operatorUid = operatorFiber?.uid;
+  if (profile?.name !== 'companion' || !scope || !connection || typeof scopeChainOf !== 'function') fail('scope-unavailable');
   // Public Cordis incarnation evidence only; UID0 is live and an unknown initial UID is never recaptured.
   const active = (fiber, uid) => integer(uid) && fiber?.uid === uid;
   const sourceId = mint();
@@ -48,19 +61,20 @@ export function createNativeGoals(ctx, { scopeOf, scopeChainOf, identityOf = val
   const MAX_PERMITS = 256;
   const TTL = 30000;
   const services = () => {
-    if (ctx.get('profileContext') !== profile || root.get('profileContext') !== profile || operatorContext.get('profileContext') !== profile ||
+    if (ctx.get('profileContext') !== profile || root.get('profileContext') !== profile ||
         identityOf(ctx.get('connection')) !== identityOf(connection) || identityOf(root.get('connection')) !== identityOf(connection) || profile.name !== 'companion') fail('source-changed');
     const agents = ctx.get('agents'), goals = ctx.get('goals'), projections = ctx.get('sessionProjections'), presets = ctx.get('agentPresets');
     if (!agents || !goals || !projections || !presets) fail('unavailable');
-    const roots = agents.roots();
-    if (!Array.isArray(roots) || roots.length > 4096) fail('observation-limit');
-    return { agents, goals, projections, presets, roots: new Set(roots) };
+    // 0.3 removed AgentRegistry.roots() (guide v0.2.1-rc.3/subagent-runtime-ownership): list() holds every
+    // live Agent and ordinary ones carry no header `origin` (dsh-session-format/src/types.ts).
+    const listed = agents.list();
+    if (!Array.isArray(listed) || listed.length > 4096) fail('observation-limit');
+    return { agents, goals, projections, presets, roots: new Set(listed.filter(agent => agent?.session?.header?.origin === undefined)) };
   };
   const human = peer => {
-    // This Peer is supplied by Connection after Host/Origin + signed-cookie admission, never by JSON.
-    if (closed || peer !== operator || connection.operator !== operator || operator.ctx !== operatorContext ||
-        !root || ctx.root !== root || root.fiber !== rootFiber || ctx.fiber !== ownerFiber || operatorContext?.root !== root ||
-        operatorContext?.fiber !== operatorFiber || !active(rootFiber, rootUid) || !active(ownerFiber, ownerUid) || !active(operatorFiber, operatorUid)) fail('operator-required');
+    // This Peer is supplied by Connection after Host/Origin + credential admission, never by JSON.
+    if (closed || !isOwnerPeer(peer, root, scopeOf) || ctx[ROOT] !== root || root.fiber !== rootFiber || ctx.fiber !== ownerFiber ||
+        !active(rootFiber, rootUid) || !active(ownerFiber, ownerUid)) fail('operator-required');
   };
   function live(id, api) {
     const agent = api.agents.get(id);
@@ -76,8 +90,12 @@ export function createNativeGoals(ctx, { scopeOf, scopeChainOf, identityOf = val
     return value;
   }
   function current(agent, api) {
-    const snapshot = api.projections.snapshot(agent.session, ['goal', 'todos']);
-    if (!snapshot || !Object.hasOwn(snapshot.values, 'goal') || !Object.hasOwn(snapshot.values, 'todos')) fail('projections-unavailable');
+    // 0.3: snapshot() is a deprecated alias of getProjections(), whose units can stop at a failed
+    // transition and then report it in `error`/`meta[key].error` (guide v0.2.3-alpha.4/session-state-map,
+    // dsh-session-projection/src/index.ts ProjectionSnapshot). A stopped unit is not a current observation.
+    const snapshot = api.projections.getProjections(agent.session, ['goal', 'todos']);
+    if (!snapshot || snapshot.error !== undefined || !Object.hasOwn(snapshot.values, 'goal') || !Object.hasOwn(snapshot.values, 'todos') ||
+        ['goal', 'todos'].some(key => snapshot.meta?.[key]?.error !== false)) fail('projections-unavailable');
     const projections = safeValue({ goal: snapshot.values.goal, todos: snapshot.values.todos });
     const goal = api.goals.get(agent);
     const projected = projections.goal;

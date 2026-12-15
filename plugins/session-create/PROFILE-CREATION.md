@@ -56,7 +56,7 @@ Ledgers: owner Companion in `~/.dsh/session-create/profile-dsh-tui`; destination
 
 Web bundle disables global `skill-filesystem` and `tool-skill`. Both were added **inside Companion preset**, in installed profile and generator, without changing model/permissions. Provider uses `customSkillDirs` targeting `~/git/my/dsh-companion-workspace/.agents/skills`, even when session resides in child project with its own `.git`. `tool-skill` itself delivers tool and `skill-catalog` message.
 
-Original instructions file is `~/.dsh/AGENTS-Companion.md`. `~/.dsh/Companion/AGENTS.md` is its necessary symlink to loader, not a duplicate copy.
+Companion instructions live in the companion workspace's project `AGENTS.md` (`~/git/my/dsh-companion-workspace/AGENTS.md`), which 0.3 reads through project discovery (owner decision 2026-12-15). DSH 0.3 ignores `agent-instructions.dshHome`, so `~/.dsh/AGENTS-Companion.md` and its `~/.dsh/Companion/AGENTS.md` link are no longer read.
 
 ## Validation and Activation
 

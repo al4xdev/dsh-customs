@@ -84,10 +84,14 @@ function formatListOutput(args, value) {
 }
 
 export function apply(ctx) {
+  // Shown only where the scope's root offers list. Since DSH 0.3 tools.get() reads the root registry
+  // the scope selects and throws ToolRegistryUnavailableError while none is loaded (dsh-tools
+  // src/index.ts ToolsService.get); a prompt assembly must not fail on that, so no root reads as absent.
+  const offered = scope => { try { return ctx.tools.get('list', scope) !== undefined; } catch { return false; } };
   ctx.systemPrompt.section({
     name: 'tool:list',
     order: ctx.systemPrompt.getSectionOrder('TOOL_READ') + 1,
-    text: ({ scope }) => (ctx.tools.get('list', scope) === undefined ? '' : 'Use the list tool — not shell ls or find — to ask what is in a directory at a controlled depth.'),
+    text: ({ scope }) => (!offered(scope) ? '' : 'Use the list tool — not shell ls or find — to ask what is in a directory at a controlled depth.'),
   });
   ctx.tools.register(defineTool({
     name: 'list',

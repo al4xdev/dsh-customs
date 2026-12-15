@@ -20,7 +20,8 @@ export function callerKey(exec) {
   return hash({ id: header.id, createdAt: header.createdAt });
 }
 export function modelOf(ctx, agent) {
-  const projected = ctx.sessionProjections.snapshot(agent.session, ['modelSelection']).values.modelSelection?.next;
+  // getProjections replaces the deprecated snapshot alias in 0.3; `next` is the client view's pending ?? lastUsed.
+  const projected = ctx.sessionProjections.getProjections(agent.session, ['modelSelection']).values.modelSelection?.next;
   const fallback = ctx.agentDefaultModel.currentSelection();
   const source = projected ?? (agent.options?.provider && agent.options?.model ? agent.options : fallback);
   if (typeof source.provider !== 'string' || typeof source.model !== 'string') fail('model_unavailable');

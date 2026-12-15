@@ -5,8 +5,9 @@ import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { createCompanionNativeHost } from './index.mjs';
 import { control, fixture, sdk, value } from './test-fixture.mjs';
-const { scopeOf, scopeChainOf } = await sdk('dsh-scope');
-const { standingMountFor } = await sdk('dsh-agent-preset-registry');
+// DSH 0.3: the registry no longer exports standingMountFor/livePresetMounts; an Agent's standing revision
+// key is its scope parent (dsh-agent-preset-registry/src/index.ts generationFor/bind).
+const { scopeOf, scopeChainOf, scopeParentOf } = await sdk('dsh-scope');
 let externalCalls = 0;
 const originalFetch = globalThis.fetch;
 globalThis.fetch = async () => { externalCalls++; throw new Error('OWN host fixture forbids external fetch'); };
@@ -22,7 +23,7 @@ test('public acquireScope retains genuine preset before ANY agents; native RPC u
   try {
     assert.equal(value(await f.rpc('ownOrdinary/read')).operator, true);
     const assembly = await f.mount(); assert.equal(assembly.status().phase, 'ready'); assert.equal(assembly.status().pushLoaded, false);
-    assert.equal(f.app.agents.roots().length, 0);
+    assert.equal(f.app.agents.list().length, 0);
     const absent = await f.rpc('nativeGoals/read', { sessionId: 'own-not-created', generation: 1 });
     assert.equal(absent.ok, false); assert.equal(absent.error.code, 'nativeGoals/not-live-owned');
     assert.equal((await f.rpc('goalPush/status', {})).status, 404); assert.equal(f.pushStoreExists(), false);
@@ -30,9 +31,11 @@ test('public acquireScope retains genuine preset before ANY agents; native RPC u
     const native = f.app.get('companionNativeGoals'), lease = await f.app.agentPresets.acquireScope('companion');
     try {
       assert.equal(scopeChainOf(scopeOf(agent.ctx)).includes(lease.key), true);
-      assert.equal(standingMountFor(agent.ctx).key, lease.key); assert.equal(standingMountFor(second.ctx).key, lease.key);
+      assert.equal(scopeParentOf(scopeOf(agent.ctx)), lease.key); assert.equal(scopeParentOf(scopeOf(second.ctx)), lease.key);
+      assert.equal(f.app.agentPresets.composedPreset(agent.ctx), 'companion');
     } finally { await lease[Symbol.asyncDispose](); }
-    assert.equal(native.ownsSession(agent.id, f.app.connection.operator), true);
+    // 0.3 has no Connection operator; Connection's own in-process owner Peer stands in for host-only checks.
+    assert.equal(native.ownsSession(agent.id, f.app.connection.browserPeer), true);
     let goal = f.app.goals.create(agent, { objective: 'OWN native host goal', maxGoalRounds: 4 });
     const first = value(await f.rpc('nativeGoals/read', { sessionId: agent.id, generation: 3 }));
     const paused = value(await f.rpc('nativeGoals/control', control(first, 'pause'))); assert.equal(paused.projections.goal.goal.phase, 'paused');
@@ -40,12 +43,12 @@ test('public acquireScope retains genuine preset before ANY agents; native RPC u
     const resumed = value(await f.rpc('nativeGoals/control', control(paused, 'resume'))); assert.equal(resumed.projections.goal.goal.phase, 'active');
     assert.equal(f.app.goals.get(agent).revision, goal.revision + 2); assert.equal(f.app.goals.get(agent).roundsStarted, 0);
     assert.equal(agent.session.snapshotEvents().some(event => event.type.startsWith('tool/') || event.type === 'user/message'), false);
-    const foreign = await f.create('foreign'); assert.equal(native.ownsSession(foreign.id, f.app.connection.operator), false);
+    const foreign = await f.create('foreign'); assert.equal(native.ownsSession(foreign.id, f.app.connection.browserPeer), false);
     assert.equal((await f.rpc('nativeGoals/read', { sessionId: foreign.id, generation: 3 })).ok, false);
     await assert.rejects(native.read({ sessionId: agent.id, generation: 3 }), error => error.code === 'nativeGoals/operator-required');
     assert.equal((await f.rpc('nativeGoals/read', { sessionId: agent.id, generation: 3 }, { authenticated: false })).status, 401);
     assert.equal(value(await f.rpc('ownOrdinary/read')).operator, true);
-    await assembly.close(); assert.equal(native.ownsSession(agent.id, f.app.connection.operator), false);
+    await assembly.close(); assert.equal(native.ownsSession(agent.id, f.app.connection.browserPeer), false);
     const removed = await f.rpc('nativeGoals/read', { sessionId: agent.id, generation: 3 }); assert.equal(removed.ok, false);
     assert.equal(value(await f.rpc('ownOrdinary/read')).operator, true);
     assert.equal(f.modelCalls, 0); assert.equal(externalCalls, 0);
@@ -78,7 +81,7 @@ test('real preset generation replacement via public declaration lifecycle perman
     unregisterNext = await f.app.agentPresets.register({ ...f.definition, description: 'OWN next native generation' });
     assert.equal(assembly.status().available, false); await assembly.settled();
     assert.equal(assembly.status().phase, 'stale');
-    assert.equal(native.ownsSession(agent.id, f.app.connection.operator), false);
+    assert.equal(native.ownsSession(agent.id, f.app.connection.browserPeer), false);
     const result = await f.rpc('nativeGoals/control', control(old, 'pause')); assert.equal(result.ok, false);
     assert.equal(f.app.goals.get(agent).phase, 'active'); assert.equal(f.app.goals.get(agent).revision, old.projections.goal.goal.revision);
     await f.create(); assert.equal(assembly.status().phase, 'stale');
@@ -175,13 +178,20 @@ test('foreign invocation Peer cannot consume genuine permit; root disposal relea
     await f.mount(); const agent = await f.create();
     f.app.goals.create(agent, { objective: 'OWN foreign peer and disposal' });
     const old = value(await f.rpc('nativeGoals/read', { sessionId: agent.id, generation: 1 })), native = f.app.get('companionNativeGoals');
-    const { OperatorPeer } = await sdk('dsh-client-connection'), foreignPeer = new OperatorPeer(f.app);
-    await assert.rejects(f.app.get('typertGateway').invoke({ namespace: 'nativeGoals', method: 'control', args: { request: control(old, 'pause') }, peer: foreignPeer }), error => error.code === 'nativeGoals/operator-required');
+    // 0.3: every login has its own Peer (no single operator). The Gateway's remote-access layer already
+    // refuses a non-owner principal before any Service runs (dsh-api-remote-access/src/index.ts: only the
+    // owner has a baseline), and another live owner Peer is refused by the permit, bound to the Peer that read it.
+    const { Peer } = await sdk('dsh-client-connection'), foreignPeer = new Peer(f.app, { principal: { kind: 'own-foreign-viewer' } });
+    const invoke = peer => f.app.get('typertGateway').invoke({ namespace: 'nativeGoals', method: 'control', args: { request: control(old, 'pause') }, peer });
+    await assert.rejects(invoke(foreignPeer), error => error.code === 'remote-access/denied');
+    await assert.rejects(invoke(f.app.connection.browserPeer), error => error.code === 'nativeGoals/stale-control');
+    assert.equal(f.app.goals.get(agent).phase, 'active');
     assert.equal(value(await f.rpc('nativeGoals/control', control(old, 'pause'))).projections.goal.goal.phase, 'paused');
-    const ownPeer = f.app.connection.operator;
+    // The registry's own revision list (inspectCompositions) replaces the removed livePresetMounts.
+    const ownPeer = f.app.connection.browserPeer, presets = f.app.get('agentPresets');
+    assert.equal(presets.inspectCompositions().filter(row => row.id === 'companion').length, 1);
     await f.close(); closed = true; assert.equal(native.ownsSession(agent.id, ownPeer), false);
-    const { livePresetMounts } = await sdk('dsh-agent-preset-registry');
-    assert.equal(livePresetMounts(f.app.fiber).length, 0); assert.equal(f.modelCalls, 0); assert.equal(externalCalls, 0);
+    assert.equal(presets.inspectCompositions().length, 0); assert.equal(f.modelCalls, 0); assert.equal(externalCalls, 0);
   } finally { if (!closed) await f.close(); }
 });
 
@@ -198,10 +208,10 @@ test('pending host has no native receiver before AppReady; early agent events do
     }
     assert.equal(f.app.goals.get(agent).phase, 'active'); assert.equal(f.app.goals.get(agent).revision, goal.revision);
     assert.equal(value(await f.rpc('ownOrdinary/read')).operator, true);
-    const peer = f.app.connection.operator;
+    const presets = f.app.get('agentPresets');
     await f.close(); closed = true; assert.equal(assembly.status().phase, 'closed');
     await f.commitReady(); assert.equal(assembly.status().phase, 'closed'); assert.equal(f.app.get('companionNativeGoals'), undefined);
-    const { livePresetMounts } = await sdk('dsh-agent-preset-registry'); assert.equal(livePresetMounts(f.app.fiber).length, 0);
+    assert.equal(presets.inspectCompositions().length, 0);
     assert.equal(f.modelCalls, 0); assert.equal(externalCalls, 0);
   } finally { if (!closed) await f.close(); }
 });

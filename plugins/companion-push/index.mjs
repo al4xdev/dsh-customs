@@ -1,6 +1,7 @@
 import { resolveInstalled } from '../session/host-paths.mjs';
 import { createGoalPush } from './source.mjs';
 import { fields, generation, refuse, uuid, validReceipt, validRegistration } from './contracts.mjs';
+import { isOwnerPeer } from '../../android/companion/backend-native-goals/source.mjs';
 
 const resolveSdk = id => resolveInstalled(id, 'Companion push public SDK unavailable.');
 const [{ scopeOf, scopeChainOf }, { foldGoal }, { symbols }, { TypertRemoteService, RemoteError }] = await Promise.all([
@@ -63,7 +64,8 @@ export class CompanionGoalPushService extends TypertRemoteService {
   async invokePush(method, request, signal) {
     const invocation = this.ctx.invocation;
     if (!invocation || invocation.service !== 'companionGoalPush' || invocation.request.namespace !== 'goalPush' ||
-        invocation.request.method !== method || invocation.peer !== this.ctx.connection.operator) {
+        // DSH 0.3: no Connection operator; the Gateway hands each call its admitted Peer (see isOwnerPeer).
+        invocation.request.method !== method || !isOwnerPeer(invocation.peer, this.ctx[Symbol.for('cordis.root')], scopeOf)) {
       throw new RemoteError('goalPush/operator-required', 'An authenticated operator invocation is required.', {});
     }
     const result = await this.source.dispatch(`goalPush/${method}`, { args: { request } }, signal, invocation.peer);

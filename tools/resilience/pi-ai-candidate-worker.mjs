@@ -157,8 +157,11 @@ async function run() {
   assert(Object.isFrozen(sdk.PROVIDER_FAILURE_APIS));
   assert(sdk.PROVIDER_FAILURE_APIS.includes('openai-completions'));
   const host = id => import(hostPath(id));
-  const [{ Context }, llm, { default: Sessions }, { default: Projections }, { default: Agents }, { default: SystemPrompt }, { default: Tools, defineTool }, { default: Loop }, piAi] = await Promise.all(
-    ['cordis', 'dsh-llm', 'dsh-session', 'dsh-session-projection', 'dsh-agent', 'dsh-system-prompt', 'dsh-tools', 'dsh-agent-loop', 'dsh-llm-pi-ai'].map(host),
+  // DSH 0.3: the store left dsh-session for dsh-session-store, Sessions are built through
+  // ctx.sessionData (in memory: no persistence backend), projections inject sessionData, and
+  // tools dispatch through a root registry (a module plugin).
+  const [{ Context }, llm, { default: Sessions }, { default: SessionData }, { default: Projections }, { default: Agents }, { default: SystemPrompt }, { default: Tools, defineTool }, nativeRegistry, { default: Loop }, piAi] = await Promise.all(
+    ['cordis', 'dsh-llm', 'dsh-session-store', 'dsh-session-data-persisted', 'dsh-session-projection', 'dsh-agent', 'dsh-system-prompt', 'dsh-tools', 'dsh-tool-registry-native', 'dsh-agent-loop', 'dsh-llm-pi-ai'].map(host),
   );
   if (privateAgent) {
     assert.strictEqual(Agents, (await import(pathToFileURL(join(privateAgent, 'lib/index.js')).href)).default);
@@ -189,8 +192,9 @@ async function run() {
     return call;
   };
   try {
-    for (const plugin of [llm.default, Sessions, Projections, Agents, SystemPrompt, Tools]) await ctx.plugin(plugin);
-    await ctx.plugin(Loop, { agents: [], maxParallelToolCalls: 1 });
+    for (const plugin of [llm.default, Sessions, SessionData, Projections, Agents, SystemPrompt, Tools, nativeRegistry]) await ctx.plugin(plugin);
+    // 0.3 agent-loop rejects any `agents` key; Agents come only from ctx.agents.create.
+    await ctx.plugin(Loop, { maxParallelToolCalls: 1 });
     // Real profile rows pass config: {}. An omitted config short-circuits the
     // schema transformation and used to hide implicit array opt-outs.
     await ctx.plugin({ ...resilience, apply(c, config) { return resilience.apply(c, config, internals); } }, {});

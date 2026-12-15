@@ -2,12 +2,12 @@ import assert from 'node:assert/strict';
 import { mkdir, lstat, readFile, readdir, realpath, symlink, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { join, resolve } from 'node:path';
-import { filterPreset } from '../task10-profile/promotion.mjs';
+import { filterPreset } from './preset-filter.mjs';
 import { DEFAULT_POLICY } from '../../plugins/llm-resilience/policy.mjs';
 import { migrateResilienceProfile, RESILIENCE_MODULES } from '../resilience/profile.mjs';
 
 export function profilePackage() {
-  return { name: 'dsh-profile-dsh-tui', private: true, dependencies: { '@deepseek-ai/dsh-base': '0.2.0-rc.2', '@deepseek-harness-tui/dsh-tui': '0.20.2', yaml: '2.9.1' }, dsh: { profile: { bundles: ['@deepseek-ai/dsh-base', '@deepseek-harness-tui/dsh-tui'] } } };
+  return { name: 'dsh-profile-dsh-tui', private: true, dependencies: { '@deepseek-ai/dsh-base': '0.3.0-rc.1', '@deepseek-harness-tui/dsh-tui': '0.21.2', yaml: '2.9.1' }, dsh: { profile: { bundles: ['@deepseek-ai/dsh-base', '@deepseek-harness-tui/dsh-tui'] } } };
 }
 
 /** Seeds contain public policy only; credential references/storage stay external. */

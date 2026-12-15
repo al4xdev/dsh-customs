@@ -9,6 +9,7 @@ import { compositionProposal } from '../session-create/composition-proposal.mjs'
 import { createReadSide } from './read-side.mjs';
 import { parseReadRequest } from './read-contracts.mjs';
 import { DSH_CLI_ANCHOR } from './host-paths.mjs';
+import { isLiveRoot } from '../managed-plans/active-runtime.mjs';
 
 const anchor = DSH_CLI_ANCHOR;
 const require = createRequire(anchor);
@@ -54,7 +55,9 @@ function fixtureComposition(home, root) {
     { id: 'storage-json', config: { root: join(home, 'storage') } },
     { id: 'spill-local', config: { root: join(home, 'spill') } },
     { id: 'attachment-local', config: { root: join(home, 'attachments') } },
-    { id: 'web-runtime', config: { openBrowser: false, printUrl: false, surfaceContext: false, trustedHosts: [] } },
+    // 0.3 web-runtime is a required row that serves the web dist through the webserver's fallback seat,
+    // so it cannot activate in this deliberately HTTP-free fixture (webserver/connection are disabled).
+    { id: 'web-runtime', disabled: true },
     { insert: [
       { id: 'companion-session-controller', name: local('companion-workspace/session-controller.mjs') },
       { id: 'preset-companion', name: '@deepseek-ai/dsh-agent-preset', config: { id: 'companion', name: 'Authored Companion wiring', plugins: children } },
@@ -78,7 +81,8 @@ test('installed SDK scoped reader + native owner: public tool routing, real root
     await writeFile(join(dir, 'cordis.patch.yml'), YAML.stringify(fixtureComposition(home, root)));
     const boot = await load('dsh-app-boot');
     const profile = boot.loadProfileDirectory('task91-isolated', dir, anchor);
-    const origin = { name: 'companion', dir, patchPath: join(dir, 'cordis.patch.yml'), installAnchor: anchor, cwd: home, home, startedBundles: ['@deepseek-ai/dsh-base', '@deepseek-ai/dsh-web-app'], overlays: [] };
+    // DSH 0.3 ProfileContext lists --patch overlays as files (`overlayPaths`, dsh-app-boot/src/profile-context.ts).
+    const origin = { name: 'companion', dir, patchPath: join(dir, 'cordis.patch.yml'), installAnchor: anchor, cwd: home, home, startedBundles: ['@deepseek-ai/dsh-base', '@deepseek-ai/dsh-web-app'], overlayPaths: [], telemetryDisabledEnv: undefined };
     const resolution = await boot.createRuntimeResolution({ installAnchor: anchor, profile, home });
     app = await boot.boot('task91-isolated', join(dir, 'cordis.yml'), boot.readProfilePatches('task91-isolated', origin, profile), async ctx => {
       ctx.provide('profileContext', origin);
@@ -103,13 +107,18 @@ test('installed SDK scoped reader + native owner: public tool routing, real root
       assert.throws(() => ctx.sessions, /cannot get property "sessions" without inject/);
     } });
     caller = await app.agents.create({ sessionId: 'task91-authored-origin', meta: { cwd: root, agentPreset: 'companion' }, agentOptions: { provider: 'openai-codex', model: 'gpt-6-sol', reasoningEffort: 'low' }, setup: async ctx => { await app.agentPresets.mount(ctx, 'companion'); } });
-    const names = app.tools.schemas(caller.agent).map(row => row.name);
+    // 0.3 removed tools.schemas(scope): getAll lists the entries the agent's root offers.
+    const names = app.tools.getAll(caller.agent).map(row => row.name);
     assert.equal(names.filter(name => name === 'session').length, 1); assert.equal(names.filter(name => name === 'session_create').length, 1);
     assert.equal(app.sessionCreateAuthority.capabilities().ready, true);
     assert.equal(app.sessionCreateOwner.capabilities().new_project, false, 'cross-profile registry creation has no exclusive ownership proof');
     assert.equal(app.sessionCreateOwner.capabilities().destination_profile, 'dsh-tui');
     let seq = 0;
-    const invoke = (name, args, agent = caller.agent) => app.tools.execute({ name, callId: ToolCallId(`task91-${++seq}`), arguments: args, agent, signal: new AbortController().signal });
+    // 0.3 executes a batch of model tool calls with JSON arguments through the root registry.
+    const invoke = async (name, args, agent = caller.agent) => (await app.tools.execute({
+      calls: [{ type: 'tool-call', id: ToolCallId(`task91-${++seq}`), name, arguments: JSON.stringify(args) }], agent, signal: new AbortController().signal })).results[0].result;
+    // 0.3 removed agents.roots(): a live root is a listed Agent the subagent service owns as its own root.
+    const roots = () => app.agents.list().filter(agent => isLiveRoot(app.agents, app.get('subagents'), agent));
     const value = result => { assert.equal(result.isError, false, JSON.stringify(result)); return typeof result.value === 'string' ? JSON.parse(result.value) : result.value; };
     const open = agent => { agent.session.append('turn/start', { turn: 1 }); turn = agent.session; };
     const close = () => { turn.append('turn/end', { turn: 1, reason: { kind: 'completed' } }); turn = undefined; };
@@ -120,20 +129,20 @@ test('installed SDK scoped reader + native owner: public tool routing, real root
     const before = app.agentDefaultModel.currentSelection();
     // The public tool now targets dsh-tui. Missing hosts must not manufacture a
     // local Companion, request approval, or create a project as a fallback.
-    const rootsBefore = app.agents.roots().map(agent => agent.id);
+    const rootsBefore = roots().map(agent => agent.id);
     const noApproval = app.on('approval/request', () => { assert.fail('No host must fail before approval'); }, { prepend: true });
     let unavailable;
     try { unavailable = value(await invoke('session_create', { operation: 'create', request: { version: 1, owner_intent: 'Authored missing destination test', target: { kind: 'current' } } })); }
     finally { noApproval(); }
     assert.equal(unavailable.code, 'destination_host_unavailable', JSON.stringify(unavailable));
-    assert.deepEqual(app.agents.roots().map(agent => agent.id), rootsBefore);
+    assert.deepEqual(roots().map(agent => agent.id), rootsBefore);
     assert.deepEqual(await readdir(root), []);
     // Reader lifecycle uses an authored native root, not public creation. Legacy
     // project proof/write fences remain exercised by native-runtime.test.mjs.
     const childHandle = await app.agents.create({ sessionId: 'task91-authored-reader-root', meta: { cwd: root, agentPreset: 'companion' }, agentOptions: { provider: 'openai-codex', model: 'gpt-6-sol', reasoningEffort: 'low' }, setup: async ctx => { await app.agentPresets.mount(ctx, 'companion'); } });
     app.effect(() => () => childHandle.dispose());
-    const child = childHandle.agent; assert.ok(app.agents.roots().includes(child));
-    const childNames = app.tools.schemas(child).map(row => row.name);
+    const child = childHandle.agent; assert.ok(roots().includes(child));
+    const childNames = app.tools.getAll(child).map(row => row.name);
     assert.ok(childNames.includes('session')); assert.ok(childNames.includes('session_create'));
     close(); await caller.dispose(); caller = undefined;
     assert.equal(app.agents.get(child.id), child);

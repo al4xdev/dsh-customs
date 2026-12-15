@@ -82,7 +82,7 @@ async function capturePayload(
 			})
 		: streamSimple(model, context, {
 				...options,
-				// Runtime accepts logical off although SimpleStreamOptions excludes it in v0.87.1.
+				// Runtime accepts logical off although SimpleStreamOptions excludes it.
 				reasoning: (effort === "none" ? "off" : effort) as SimpleStreamOptions["reasoning"],
 			})
 	).result();

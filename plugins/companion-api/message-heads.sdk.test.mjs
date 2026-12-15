@@ -5,11 +5,8 @@ import { resolve } from 'node:path';
 import { resolveHost } from '../common.mjs';
 import { createMessageHeads } from './message-heads.mjs';
 import { apply } from './index.mjs';
-const [{ Context }, sessions, persistence, query, llm, { default: Registry }, { default: Gateway }] = await Promise.all([
-  import(resolveHost('@deepseek-ai/cordis')), import(resolveHost('@deepseek-ai/dsh-session')),
-  import(resolveHost('@deepseek-ai/dsh-session-persistence-jsonl')), import(resolveHost('@deepseek-ai/dsh-session-query')),
-  import(resolveHost('@deepseek-ai/dsh-llm')), import(resolveHost('@deepseek-ai/dsh-typert-registry')), import(resolveHost('@deepseek-ai/dsh-api-gateway')),
-]);
+import { liveSession, mountGateway, mountJsonlSessions, mountSessionStore, ownerPeer, query, session as sessions } from './sdk-fixture.mjs';
+const [{ Context }, llm] = await Promise.all([import(resolveHost('@deepseek-ai/cordis')), import(resolveHost('@deepseek-ai/dsh-llm'))]);
 const text = value => ({ type: 'text', text: value });
 function assistant(seq, content = [text('synthetic private reply')], interrupted) {
   return { seq, time: seq + 1, type: 'assistant/message', surfaceOp: 'append', data: { turn: 1, step: 1,
@@ -30,9 +27,9 @@ async function host(t, compression = 'none') {
   await mkdir(scratch, { recursive: true });
   const root = await mkdtemp(resolve(scratch, 'task113-fixtures-sdk-'));
   const ctx = new Context(); t.after(() => ctx.fiber.dispose());
-  await ctx.plugin(sessions.default);
-  await ctx.plugin(persistence.default, { root, compression });
-  await ctx.plugin(query.default);
+  await mountJsonlSessions(ctx, { root, compression });
+  // The cold-input admission recognizes JSONL by its surface: 0.3 renamed every backend `sessionPersistence`.
+  assert.equal(ctx.sessionPersistence.name, 'sessionPersistence');
   return { root, ctx };
 }
 async function store(ctx, id, events, createdAt = 7) {
@@ -98,8 +95,9 @@ test('installed SDK fixture surface replacement, tool-only, attempt and interrup
 
 test('installed SDK live fixture is queried lazily and cache invalidates after a new settled response without Agent services', async t => {
   const { ctx } = await host(t);
-  const live = ctx.sessions.create(sessions.SessionId('synthetic-live'), { meta: { createdAt: 7, cwd: '/synthetic-private', agentPreset: 'companion' } });
-  const writer = await ctx.sessionPersistence.create(live.header); t.after(() => writer.close());
+  // 0.3 builds a live Session from its own persisted Session data (no separate writer).
+  const { session: live, leave } = await liveSession(ctx, 'synthetic-live', { createdAt: 7, cwd: '/synthetic-private', agentPreset: 'companion' });
+  t.after(leave);
   const f = apiFor(ctx);
   assert.equal((await f.read([live.id])).heads[0].lastVisibleAssistant, null);
   const message = llm.createAssistantMessage({ content: [text('synthetic private live')], source: { provider: 'synthetic', model: 'synthetic' } });
@@ -122,14 +120,15 @@ test('installed SDK compressed cold root remains unknown before any public body 
 
 test('real Cordis Gateway adds strict optional messageHeads without gating previous APIs and rechecks profile', async t => {
   const ctx = new Context(); t.after(() => ctx.fiber.dispose());
-  await ctx.plugin(Registry); await ctx.plugin(Gateway);
-  await ctx.plugin(sessions.default);
+  await mountGateway(ctx);
+  await mountSessionStore(ctx);
   ctx.provide('profileContext', { name: 'companion', dir: '/synthetic/companion-profile' });
   const headers = new Map([['synthetic-chat', { header: { version: 4, id: 'synthetic-chat', createdAt: 7, isSeeded: false, agentPreset: 'companion' }, revision: 'v1' }]]);
   ctx.provide('sessionPersistence', { list: async () => [...headers.values()], stat: async id => headers.get(id) });
   let owner;
   await ctx.plugin({ name: 'synthetic-message-head-owner', inject: ['typert', 'sessionPersistence'], apply: async scoped => { owner = scoped; await apply(scoped); } });
-  const invoke = (request, extra = {}) => ctx.typertGateway.invoke({ namespace: 'companion', method: 'messageHeads', args: { request, ...extra }, signal: new AbortController().signal });
+  const peer = ownerPeer(ctx);
+  const invoke = (request, extra = {}) => ctx.typertGateway.invoke({ namespace: 'companion', method: 'messageHeads', args: { request, ...extra }, peer, signal: new AbortController().signal });
   assert.deepEqual(await invoke({ sessionIds: [] }), { version: 1, profile: 'companion', heads: [] });
   assert.equal((await invoke({ sessionIds: ['synthetic-chat'] })).heads[0].knowledge, 'unknown');
   await assert.rejects(invoke({ sessionIds: ['synthetic-chat'], body: 'synthetic private' }), error => error.code === 'gateway/input-invalid');

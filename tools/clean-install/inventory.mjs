@@ -6,13 +6,13 @@ import { createRequire } from 'node:module';
 import { isAbsolute, join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-export const packageNames = Object.freeze({ dsh: '@deepseek-ai/dsh', base: '@deepseek-ai/dsh-base', cordis: '@deepseek-ai/cordis', scope: '@deepseek-ai/dsh-scope', adapter: '@deepseek-ai/dsh-llm-pi-ai', pi: '@earendil-works/pi-ai', tui: '@deepseek-harness-tui/dsh-tui', antigravity: '@deepseek-ai/dsh-llm-pi-ai-antigravity', session: '@deepseek-ai/dsh-session', persistence: '@deepseek-ai/dsh-session-persistence', jsonl: '@deepseek-ai/dsh-session-persistence-jsonl' });
+export const packageNames = Object.freeze({ dsh: '@deepseek-ai/dsh', base: '@deepseek-ai/dsh-base', cordis: '@deepseek-ai/cordis', scope: '@deepseek-ai/dsh-scope', adapter: '@deepseek-ai/dsh-llm-pi-ai', pi: '@earendil-works/pi-ai', tui: '@deepseek-harness-tui/dsh-tui', session: '@deepseek-ai/dsh-session', persistence: '@deepseek-ai/dsh-session-persistence', jsonl: '@deepseek-ai/dsh-session-persistence-jsonl' });
 const digest = bytes => createHash('sha256').update(bytes).digest('hex');
 const inside = (root, path) => path === root || path.startsWith(root + sep);
 function absolute(path) { assert(typeof path === 'string' && isAbsolute(path) && resolve(path) === path, 'Normalized absolute path required'); return path; }
 function directory(path) { absolute(path); assert.equal(realpathSync(path), path, 'Canonical directory required'); assert(lstatSync(path).isDirectory()); return path; }
-const codePaths = { session: ['lib/index.js', 'lib/types/known-event-types.js'], pi: ['dist/index.js', 'dist/api/openai-codex-responses.js', 'dist/utils/provider-failure.js'], antigravity: ['lib/index.js'], tui: ['index.js', 'index.d.ts', 'index.d.ts.map', 'profiles.js', 'profiles.d.ts', 'profiles.d.ts.map'].map(name => 'lib/types/dsh-adapter/oauth/' + name) };
-const sourcePaths = { tui: ['src/dsh-adapter/oauth/index.ts', 'src/dsh-adapter/oauth/profiles.ts'], antigravity: ['src/index.ts', 'src/api.ts', 'src/failure.ts', 'src/failure-bridge.ts'], pi: ['packages/ai/src/index.ts', 'packages/ai/src/api/openai-codex-responses.ts'], selfheal: ['index.mjs', 'logic.mjs', 'sanitizer.mjs', 'persistence.mjs', 'state-schema.mjs'], resilience: ['index.mjs', 'policy.mjs', 'controller.mjs', 'main-driver.mjs', 'aux-driver.mjs', 'recovery-accounting.mjs'] };
+const codePaths = { session: ['lib/index.js', 'lib/types/known-event-types.js'], pi: ['dist/index.js', 'dist/api/openai-codex-responses.js', 'dist/utils/provider-failure.js'], tui: ['index.js', 'index.d.ts', 'index.d.ts.map', 'profiles.js', 'profiles.d.ts', 'profiles.d.ts.map'].map(name => 'lib/types/dsh-adapter/oauth/' + name) };
+const sourcePaths = { tui: ['src/dsh-adapter/oauth/index.ts', 'src/dsh-adapter/oauth/profiles.ts'], pi: ['packages/ai/src/index.ts', 'packages/ai/src/api/openai-codex-responses.ts'], selfheal: ['index.mjs', 'logic.mjs', 'sanitizer.mjs', 'persistence.mjs', 'state-schema.mjs'], resilience: ['index.mjs', 'policy.mjs', 'controller.mjs', 'main-driver.mjs', 'aux-driver.mjs', 'recovery-accounting.mjs'] };
 // Active contract-3 pair (owner7/controller6) plus the reviewed rollback chain:
 // owner6 -> 3 -> 2 and controller5 -> 1 are required, not optional history.
 const recoveryArtifacts = {
@@ -29,7 +29,7 @@ export function inventory({ runtimeRoot, repoRoot, sources = {} } = {}) {
   directory(runtimeRoot);
   if (repoRoot) directory(repoRoot);
   assert(Object.keys(sources).every(key => Object.hasOwn(sourcePaths, key)), 'Unknown source mapping');
-  const locations = { ...(repoRoot ? { tui: join(repoRoot, 'frontend/dsh-tui'), antigravity: join(repoRoot, 'plugins/dsh-antigravity'), pi: join(repoRoot, 'sources/pi-ai'), selfheal: join(repoRoot, 'plugins/agent-self-heal'), resilience: join(repoRoot, 'plugins/llm-resilience') } : {}), ...sources };
+  const locations = { ...(repoRoot ? { tui: join(repoRoot, 'frontend/dsh-tui'), pi: join(repoRoot, 'sources/pi-ai'), selfheal: join(repoRoot, 'plugins/agent-self-heal'), resilience: join(repoRoot, 'plugins/llm-resilience') } : {}), ...sources };
   const roots = [runtimeRoot, ...(repoRoot ? [repoRoot] : []), ...Object.values(sources).map(directory)];
   function bytes(path) {
     const physical = realpathSync(path);
@@ -57,10 +57,10 @@ export function inventory({ runtimeRoot, repoRoot, sources = {} } = {}) {
   for (const [id, name] of Object.entries(packageNames)) {
     packages[id] = attempt('package:' + id, () => {
       let path = join(runtimeRoot, 'node_modules', name, 'package.json'), origin = 'runtime';
-      // Current host TUI/AG are separate public source forks, not installed at
-      // top-level. This explicit fallback never reads a private profile map.
+      // The host TUI is a separate public source fork, not installed at top-level.
+      // This explicit fallback never reads a private profile map.
       try { lstatSync(path); } catch (error) {
-        if (error.code !== 'ENOENT' || !['tui', 'antigravity'].includes(id) || !locations[id]) throw error;
+        if (error.code !== 'ENOENT' || id !== 'tui' || !locations[id]) throw error;
         path = join(locations[id], 'package.json'); origin = 'public-source-fallback';
       }
       const file = bytes(path), metadata = JSON.parse(file.bytes);
@@ -75,7 +75,7 @@ export function inventory({ runtimeRoot, repoRoot, sources = {} } = {}) {
     }
   }
   const peerIds = ['cordis', 'scope', 'pi'];
-  for (const consumer of ['dsh', 'base', 'adapter', 'tui', 'antigravity', 'session', 'jsonl']) {
+  for (const consumer of ['dsh', 'base', 'adapter', 'tui', 'session', 'jsonl']) {
     if (!packages[consumer]) continue;
     graph[consumer] = {};
     const sourceOnly = packages[consumer].origin === 'public-source-fallback';
@@ -112,7 +112,7 @@ export function inventory({ runtimeRoot, repoRoot, sources = {} } = {}) {
   }
   // No TUI OAuth marker: the v0.19 fork rebuild dropped OAuth `retryPolicies`;
   // provider retry policy belongs to alex-llm-resilience (tools/resilience migrates it).
-  const features = { observer38: /subscribeProviderFailures/.test(texts['pi/dist/utils/provider-failure.js'] ?? '') && /report(?:Codex|Provider)Failure/.test(texts['pi/dist/api/openai-codex-responses.js'] ?? ''), sdk50: ['session/lib/index.js', 'session/lib/types/known-event-types.js'].every(key => (texts[key] ?? '').includes('agent/self-heal')), antigravitySignedReplay: ['convertMessages', 'isThinkingPart', 'retainThoughtSignature'].every(marker => (texts['antigravity/lib/index.js'] ?? '').includes(marker)), selfhealPersistence: (texts[ACTIVE.owner] ?? '').includes('assertPersistenceCompatible'), unifiedRecoveryArtifacts: Object.entries(recoveryArtifacts).every(([id, paths]) => paths.every(path => !!code[`${id}/${path}`])), contextualHarnessWarning: Object.values(ACTIVE).every(key => (texts[key] ?? '').includes('harness warning:')), unboundedRecoveryAlias: Object.values(ACTIVE).every(key => (texts[key] ?? '').includes('llmRecoveryUnbounded')) };
+  const features = { observer38: /subscribeProviderFailures/.test(texts['pi/dist/utils/provider-failure.js'] ?? '') && /report(?:Codex|Provider)Failure/.test(texts['pi/dist/api/openai-codex-responses.js'] ?? ''), sdk50: ['session/lib/index.js', 'session/lib/types/known-event-types.js'].every(key => (texts[key] ?? '').includes('agent/self-heal')), selfhealPersistence: (texts[ACTIVE.owner] ?? '').includes('assertPersistenceCompatible'), unifiedRecoveryArtifacts: Object.entries(recoveryArtifacts).every(([id, paths]) => paths.every(path => !!code[`${id}/${path}`])), contextualHarnessWarning: Object.values(ACTIVE).every(key => (texts[key] ?? '').includes('harness warning:')), unboundedRecoveryAlias: Object.values(ACTIVE).every(key => (texts[key] ?? '').includes('llmRecoveryUnbounded')) };
   for (const [feature, present] of Object.entries(features)) if (!present) blockers.push({ item: 'feature:' + feature, reason: 'static-marker-absent' });
   return { schemaVersion: 1, packages, graph, graphContext, identity, code, sourceCode, historicalArtifacts, features, blockers, sourceGraphIssues, qualification: 'Static public metadata/byte fingerprints and installed-package physical resolution only. Source fallback is not activation; its build dependencies are reported separately, not used to infer loaded runtime peers. Historical artifacts are optional provenance, not active targets or parity requirements. Markers do not prove running-daemon behavior or provider authentication.' };
 }
@@ -130,12 +130,12 @@ export function compareInventories(host, container) {
   return { versions, identicalVersions: versions.every(item => item.identical), sharedIdentity, allConsumerIdentity, sourceFallbackConsumers, codeDifferences, sourceDifferences, hostBlockers: host.blockers, containerBlockers: container.blockers, hostSourceGraphIssues: host.sourceGraphIssues ?? [], containerSourceGraphIssues: container.sourceGraphIssues ?? [], exactPublicParity, qualification: 'Parity covers public bytes and installed-runtime package resolution, not activation of source fallbacks or live constructors. Source-build peer splits are separately reported. Different generated bytes remain differences; compiler comments, notices, path annotations or formatting require an explicit reviewed comparison. Versions/markers alone never establish parity.' };
 }
 
-const help = 'Public code inventory only: --runtime ABS [--repo ABS] [--output ABS (new file only)]\nSource mapping: [--tui-source ABS] [--antigravity-source ABS] [--pi-source ABS] [--selfheal-source ABS] [--resilience-source ABS]\nCompare reviewed public inventories: --compare HOST_JSON_ABS CONTAINER_JSON_ABS\nNo arguments/--help performs no filesystem inspection. No auth, profiles, environment dump, imports or inference.\n';
+const help = 'Public code inventory only: --runtime ABS [--repo ABS] [--output ABS (new file only)]\nSource mapping: [--tui-source ABS] [--pi-source ABS] [--selfheal-source ABS] [--resilience-source ABS]\nCompare reviewed public inventories: --compare HOST_JSON_ABS CONTAINER_JSON_ABS\nNo arguments/--help performs no filesystem inspection. No auth, profiles, environment dump, imports or inference.\n';
 export function runInventoryCommand(argv) {
   if (!argv.length || (argv.length === 1 && argv[0] === '--help')) return help;
   if (argv[0] === '--compare') { assert.equal(argv.length, 3); return compareInventories(...argv.slice(1).map(path => JSON.parse(readFileSync(absolute(path), 'utf8')))); }
   const args = {};
-  for (let i = 0; i < argv.length; i += 2) { const flag = argv[i]; assert(['--runtime', '--repo', '--output', '--tui-source', '--antigravity-source', '--pi-source', '--selfheal-source', '--resilience-source'].includes(flag) && !Object.hasOwn(args, flag), 'Unknown/duplicate inventory option'); args[flag] = absolute(argv[i + 1]); }
+  for (let i = 0; i < argv.length; i += 2) { const flag = argv[i]; assert(['--runtime', '--repo', '--output', '--tui-source', '--pi-source', '--selfheal-source', '--resilience-source'].includes(flag) && !Object.hasOwn(args, flag), 'Unknown/duplicate inventory option'); args[flag] = absolute(argv[i + 1]); }
   assert(args['--runtime'], '--runtime required');
   const sources = Object.fromEntries(Object.keys(sourcePaths).filter(id => args['--' + id + '-source']).map(id => [id, args['--' + id + '-source']]));
   const result = inventory({ runtimeRoot: args['--runtime'], repoRoot: args['--repo'], sources });

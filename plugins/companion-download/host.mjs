@@ -7,14 +7,41 @@ import { DSH_HOME } from '../session/host-paths.mjs';
 import { createDownloadRoute } from './route.mjs';
 import { pinFiber, fiberCurrent } from './lifetime.mjs';
 import DownloadRedactedWebServer from './webserver.mjs';
-const [{ Service, symbols }, { scopeOf, scopeChainOf }, { standingMountFor, livePresetMounts }] = await Promise.all([
-  sdk('cordis'), sdk('dsh-scope'), sdk('dsh-agent-preset-registry'),
-]);
+const [{ Context, Service, symbols }, { scopeOf, scopeChainOf, scopeParentOf }] = await Promise.all([sdk('cordis'), sdk('dsh-scope')]);
+// A missing export is an SDK this host was not reviewed against: refuse to load
+// rather than run identity checks against undefined helpers.
+if (typeof Context?.root !== 'symbol' || ![scopeOf, scopeChainOf, scopeParentOf].every(helper => typeof helper === 'function')) {
+  throw new Error('Companion download public SDK incompatible.');
+}
 const identity = value => value?.identity ?? value?.[symbols.original] ?? value;
+// 0.3 removed `ctx.root`; inside a plugin it throws (guide v0.2.2-rc.2/cordis-root-and-intercept-metadata).
+const rootOf = ctx => ctx?.[Context.root];
+/**
+ * Exported for tests. The preset revision an Agent joined. 0.3 dropped the
+ * registry's standingMountFor/livePresetMounts exports: an Agent's scope key is
+ * bound under its revision's key (dsh-agent-preset-registry/src/index.ts
+ * join/generationFor: bindScopeParent(agentKey, generation.key)), a preset
+ * plugin such as download_file runs in that revision's scope (mount.ts
+ * mountPreset), and composedPreset() reads the revision while the registry
+ * still holds it.
+ */
+export function presetRevisionOf(agentCtx, presets) {
+  const key = scopeOf(agentCtx), parent = key === undefined ? undefined : scopeParentOf(key);
+  return parent === undefined ? undefined : { key: parent, presetId: presets?.composedPreset(agentCtx) };
+}
+/**
+ * Exported for tests. A live, ordinary Agent: 0.3 removed AgentRegistry.roots()
+ * (guide v0.2.1-rc.3/subagent-runtime-ownership); list() holds every live Agent
+ * (dsh-agent/src/index.ts), and a subagent, side or rewind Session names its
+ * header origin (dsh-session-format/src/types.ts).
+ */
+export function ordinaryLiveAgent(agents, agent) {
+  return Boolean(agent) && typeof agents?.list === 'function' && agents.get(agent.id) === agent && agents.list().includes(agent) && agent.session?.header?.origin === undefined;
+}
 export const PUBLIC_ORIGIN = process.env.DSH_COMPANION_ORIGIN ?? 'https://dsh.tail37b3d7.ts.net:8443';
 export const name = 'companion-download-host';
-export const inject = ['profileContext', 'connection', 'agents', 'agentPresets', 'approval', 'webServer', 'tools'];
-const services = ['connection', 'agents', 'agentPresets', 'approval', 'webServer', 'tools'];
+export const inject = ['profileContext', 'connection', 'agents', 'agentPresets', 'approval', 'webServer', 'tools', 'workingDirectory'];
+const services = ['connection', 'agents', 'agentPresets', 'approval', 'webServer', 'tools', 'workingDirectory'];
 function safePath(path) {
   if (typeof path !== 'string' || !path.length || path.length > 4096 || /[\u0000-\u001f\u007f\\]/u.test(path) || /^[a-z][a-z\d+.-]*:/iu.test(path) || path.startsWith('//')) refuse('invalid-path');
 }
@@ -83,24 +110,27 @@ export class CompanionFileDownloads extends Service {
     if (config.origin !== PUBLIC_ORIGIN) refuse('invalid-origin');
     // Configuration intent is not proof that the pre-buffer logging carrier won.
     if (!(identity(ctx.get('webServer')) instanceof DownloadRedactedWebServer)) refuse('redacted-carrier-required');
-    const hostPin = pinFiber(ctx.fiber), rootPin = pinFiber(ctx.root.fiber);
+    const hostPin = pinFiber(ctx.fiber), rootPin = pinFiber(rootOf(ctx)?.fiber);
     const captured = new Map(services.map(key => {
       const value = identity(ctx.get(key));
       return [key, { value, pin: pinFiber(value?.ctx?.fiber) }];
     }));
-    const operator = ctx.get('connection').operator;
-    const operatorPin = pinFiber(operator?.ctx?.fiber);
+    // 0.3 Connection has no `operator`; its own owner Peer for in-process callers
+    // is `browserPeer` (dsh-client-connection/src/rpc.ts, rpc-host.ts). Pinning it
+    // still closes the host when Connection is recomposed.
+    const peer = ctx.get('connection').browserPeer;
+    const peerPin = pinFiber(peer?.ctx?.fiber);
     const ready = ctx.get('appReady');
     if (typeof ready?.onReady !== 'function') refuse('ready-owner-required');
     let armed = false, closed = false, registry;
     const sourceCurrent = () => {
       try {
-        return fiberCurrent(hostPin, ctx.fiber) && fiberCurrent(rootPin, ctx.root.fiber) &&
+        return fiberCurrent(hostPin, ctx.fiber) && fiberCurrent(rootPin, rootOf(ctx).fiber) &&
           ctx.get('profileContext') === profile && profile.name === 'companion' && profile.dir === profileDirectory && ctx.get('appReady') === ready &&
-          fiberCurrent(operatorPin, operator.ctx.fiber) && operator.ctx.root.fiber === rootPin.fiber && ctx.get('connection')?.operator === operator &&
+          fiberCurrent(peerPin, peer.ctx.fiber) && !peer.signal.aborted && rootOf(peer.ctx).fiber === rootPin.fiber && ctx.get('connection')?.browserPeer === peer &&
           services.every(key => {
             const row = captured.get(key), value = identity(ctx.get(key));
-            return value === row.value && fiberCurrent(row.pin, value?.ctx?.fiber) && value.ctx.root.fiber === rootPin.fiber;
+            return value === row.value && fiberCurrent(row.pin, value?.ctx?.fiber) && rootOf(value.ctx).fiber === rootPin.fiber;
           });
       } catch { return false; }
     };
@@ -129,21 +159,24 @@ export class CompanionFileDownloads extends Service {
     const prepare = async (toolCtx, exec, path) => {
       checkOwner(); exec.signal.throwIfAborted(); safePath(path);
       const agent = exec.agent;
-      const agents = ctx.get('agents'), presets = ctx.get('agentPresets');
+      const agents = ctx.get('agents'), presets = ctx.get('agentPresets'), directories = ctx.get('workingDirectory');
       const fs = toolCtx.get('fs'), approval = ctx.get('approval');
-      const mount = agent && standingMountFor(agent.ctx);
+      const mount = agent && presetRevisionOf(agent.ctx, presets);
       const header = agent?.session?.header;
-      const createdAt = header?.createdAt, workspace = header?.cwd;
+      const createdAt = header?.createdAt, project = header?.cwd;
       const ownScope = scopeOf(toolCtx);
-      const agentPin = pinFiber(agent?.ctx?.fiber), mountPin = pinFiber(mount?.fiber), toolPin = pinFiber(toolCtx.fiber);
+      // 0.3 exposes no mount fiber. This tool runs inside the revision's scope
+      // (ownScope === mount.key below), so the pinned tool fiber ends with it.
+      const agentPin = pinFiber(agent?.ctx?.fiber), toolPin = pinFiber(toolCtx.fiber);
       const fsPin = pinFiber(identity(fs)?.ctx?.fiber);
+      let cwd;
       const valid = () => {
         checkOwner();
-        if (!agent || !fiberCurrent(agentPin, agent.ctx.fiber) || !fiberCurrent(toolPin, toolCtx.fiber) || agent.ctx.root.fiber !== rootPin.fiber || agents.get(agent.id) !== agent || !agents.roots().includes(agent) ||
-            agent.session.header !== header || header.createdAt !== createdAt || header.cwd !== workspace || agent.session.id !== agent.id || header.id !== agent.id || header.origin !== undefined || header.isSeeded !== false ||
-            header.agentPreset !== 'companion' || presets.composedPreset(agent.ctx) !== 'companion' || !mount || !fiberCurrent(mountPin, mount.fiber) ||
-            mount.presetId !== 'companion' || standingMountFor(agent.ctx)?.key !== mount.key || standingMountFor(agent.ctx)?.fiber !== mountPin.fiber || ownScope !== mount.key || scopeOf(toolCtx) !== ownScope ||
-            !scopeChainOf(scopeOf(agent.ctx)).includes(mount.key) || !livePresetMounts(ctx.root.fiber).some(row => row.key === mount.key) ||
+        if (!agent || !fiberCurrent(agentPin, agent.ctx.fiber) || !fiberCurrent(toolPin, toolCtx.fiber) || rootOf(agent.ctx).fiber !== rootPin.fiber || !ordinaryLiveAgent(agents, agent) ||
+            agent.session.header !== header || header.createdAt !== createdAt || header.cwd !== project || agent.session.id !== agent.id || header.id !== agent.id || header.isSeeded !== false ||
+            header.agentPreset !== 'companion' || presets.composedPreset(agent.ctx) !== 'companion' || !mount || mount.presetId !== 'companion' ||
+            presetRevisionOf(agent.ctx, presets)?.key !== mount.key || ownScope !== mount.key || scopeOf(toolCtx) !== ownScope || !scopeChainOf(scopeOf(agent.ctx)).includes(mount.key) ||
+            cwd !== undefined && directories.get(agent.session) !== cwd || identity(agent.ctx.get('workingDirectory')) !== identity(directories) ||
             identity(agent.ctx.get('fs')) !== identity(fs) || identity(toolCtx.get('fs')) !== identity(fs) || !fiberCurrent(fsPin, identity(fs)?.ctx?.fiber) ||
             identity(agent.ctx.get('approval')) !== identity(approval) || identity(toolCtx.get('companionFileDownloads')) !== identity(this)) refuse('actor-required');
       };
@@ -154,7 +187,12 @@ export class CompanionFileDownloads extends Service {
       let bytes;
       try {
         await verify(); signal.throwIfAborted();
-        const cwd = header.cwd;
+        // header.cwd stays the ORIGINAL project; 0.3 resolves relative paths from
+        // the Session's current directory, which Host operations can move
+        // (dsh-working-directory/src/index.ts get/ensure). Resolve the way the
+        // native fs tools do (dsh-tool-fs/src/session-cwd.ts), so `path` names the
+        // file `read` showed, then pin it: a move before the read refuses.
+        cwd = await directories.ensure(agent, signal); valid(); signal.throwIfAborted();
         const entry = await fs.lstat(path, { cwd }, signal); valid(); signal.throwIfAborted();
         if (entry?.type !== 'file') refuse('regular-file-required');
         const target = await fs.resolve(path, { cwd, signal }); valid(); signal.throwIfAborted();

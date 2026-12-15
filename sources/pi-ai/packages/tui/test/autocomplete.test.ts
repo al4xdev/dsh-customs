@@ -1,6 +1,6 @@
 import assert from "node:assert";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, it, test } from "node:test";
@@ -167,6 +167,21 @@ describe("CombinedAutocompleteProvider", () => {
 			}
 		});
 
+		test("recognizes @ after opening wrappers like ( and backticks", async () => {
+			setupFolder(baseDir, { files: { "README.md": "readme" } });
+			const provider = new CombinedAutocompleteProvider([], baseDir, requireFdPath());
+			for (const before of ["(", "see (", "[", "`", "<", "{"]) {
+				const line = `${before}@REA`;
+				const result = await getSuggestions(provider, [line], 0, line.length);
+				assert.ok(result, line);
+				assert.strictEqual(result.prefix, "@REA");
+				const applied = provider.applyCompletion([line], 0, line.length, result.items[0]!, result.prefix);
+				assert.strictEqual(applied.lines[0], `${before}@README.md `);
+			}
+			const embedded = "foo(@REA";
+			assert.strictEqual(await getSuggestions(provider, [embedded], 0, embedded.length), null);
+		});
+
 		test("preserves CJK characters and embedded @ in attachment paths", async () => {
 			setupFolder(baseDir, {
 				files: { "文档/说明.md": "text", "文档@备份/说明.md": "backup" },
@@ -233,6 +248,64 @@ describe("CombinedAutocompleteProvider", () => {
 
 			const values = result?.items.map((item) => item.value);
 			assert.ok(values?.includes("@file.txt"));
+		});
+
+		// #10972
+		test("matches regex metacharacters in queries literally", async () => {
+			setupFolder(baseDir, {
+				files: {
+					"pages/[id].tsx": "x",
+					"pages/index.tsx": "x",
+					"pages/(group).ts": "x",
+				},
+			});
+
+			const provider = new CombinedAutocompleteProvider([], baseDir, requireFdPath());
+			for (const [line, expected] of [
+				["@pages/[", "@pages/[id].tsx"],
+				["@pages/(", "@pages/(group).ts"],
+				["@[id", "@pages/[id].tsx"],
+			] as const) {
+				const result = await getSuggestions(provider, [line], 0, line.length);
+				assert.deepStrictEqual(
+					result?.items.map((item) => item.value),
+					[expected],
+					line,
+				);
+			}
+		});
+
+		// #12719
+		test("matches leading-hyphen queries literally without treating them as fd flags", async () => {
+			setupFolder(baseDir, {
+				dirs: [".git"],
+				files: {
+					".gitignore": "ignored-u.txt\nignored--no-ignore.txt\n",
+					"ignored-u.txt": "ignored",
+					"ignored--no-ignore.txt": "ignored",
+					"user-test.ts": "x",
+					"src/-config.ts": "x",
+					"-top.ts": "x",
+					"flag-u.ts": "x",
+					"flag--no-ignore.ts": "x",
+				},
+			});
+
+			const provider = new CombinedAutocompleteProvider([], baseDir, requireFdPath());
+			for (const [line, expected] of [
+				["@-test", "@user-test.ts"],
+				["@src/-config", "@src/-config.ts"],
+				["@-top", "@-top.ts"],
+				["@-u", "@flag-u.ts"],
+				["@--no-ignore", "@flag--no-ignore.ts"],
+			] as const) {
+				const result = await getSuggestions(provider, [line], 0, line.length);
+				assert.deepStrictEqual(
+					result?.items.map((item) => item.value),
+					[expected],
+					line,
+				);
+			}
 		});
 
 		test("filters are case insensitive", async () => {
@@ -537,6 +610,78 @@ describe("CombinedAutocompleteProvider", () => {
 		});
 	});
 
+	describe("fd @ file invocation arguments", { skip: process.platform === "win32" }, () => {
+		let rootDir = "";
+		let baseDir = "";
+		let stubFdPath = "";
+		let argvLogPath = "";
+
+		beforeEach(() => {
+			rootDir = mkdtempSync(join(tmpdir(), "pi-autocomplete-fd-args-"));
+			baseDir = join(rootDir, "repo");
+			mkdirSync(baseDir, { recursive: true });
+			argvLogPath = join(rootDir, "argv.jsonl");
+			const scriptPath = join(rootDir, "fake-fd.mjs");
+			writeFileSync(
+				scriptPath,
+				`import { appendFileSync } from "node:fs";\nappendFileSync(${JSON.stringify(argvLogPath)}, JSON.stringify(process.argv.slice(2)) + "\\n");\n`,
+			);
+			stubFdPath = join(rootDir, "fake-fd");
+			writeFileSync(
+				stubFdPath,
+				`#!/bin/sh\nexec ${JSON.stringify(process.execPath)} ${JSON.stringify(scriptPath)} "$@"\n`,
+			);
+			chmodSync(stubFdPath, 0o755);
+		});
+
+		afterEach(() => {
+			rmSync(rootDir, { recursive: true, force: true });
+		});
+
+		const readInvocations = (): string[][] =>
+			readFileSync(argvLogPath, "utf-8")
+				.trim()
+				.split("\n")
+				.filter(Boolean)
+				.map((line) => JSON.parse(line) as string[]);
+
+		// #12719
+		test("passes -- before the fd query pattern so leading hyphens are not parsed as flags", async () => {
+			setupFolder(baseDir, {
+				files: {
+					"src/-config.ts": "x",
+				},
+			});
+
+			const provider = new CombinedAutocompleteProvider([], baseDir, stubFdPath);
+			for (const [line, expectedPattern] of [
+				["@-test", "-test"],
+				["@src/-config", "-config"],
+				["@-u", "-u"],
+				["@--no-ignore", "--no-ignore"],
+			] as const) {
+				writeFileSync(argvLogPath, "");
+				await getSuggestions(provider, [line], 0, line.length);
+				const invocations = readInvocations();
+				assert.ok(invocations.length > 0, `expected fd to be invoked for ${line}`);
+				for (const args of invocations) {
+					assert.deepStrictEqual(args.slice(-2), ["--", expectedPattern], `${line}: ${JSON.stringify(args)}`);
+				}
+			}
+		});
+
+		test("omits -- when the @ query is empty", async () => {
+			const provider = new CombinedAutocompleteProvider([], baseDir, stubFdPath);
+			writeFileSync(argvLogPath, "");
+			await getSuggestions(provider, ["@"], 0, 1);
+			const invocations = readInvocations();
+			assert.ok(invocations.length > 0, "expected fd to be invoked for empty @ query");
+			for (const args of invocations) {
+				assert.ok(!args.includes("--"), `did not expect -- for empty query: ${JSON.stringify(args)}`);
+			}
+		});
+	});
+
 	describe("dot-slash path completion", () => {
 		let baseDir = "";
 
@@ -627,6 +772,59 @@ describe("CombinedAutocompleteProvider", () => {
 				}
 			}
 			assert.strictEqual(await getSuggestions(provider, [""], 0, 0), null);
+		});
+
+		test("completes paths after opening wrappers like ( [ { < and backticks", async () => {
+			setupFolder(baseDir, { files: { "src/main.ts": "x" } });
+			const provider = new CombinedAutocompleteProvider([], baseDir);
+			for (const wrapper of ["(", "[", "{", "<", "`", "((", "(`"]) {
+				for (const prefix of ["src/ma", "./src/ma"]) {
+					const before = `see ${wrapper}`;
+					const line = `${before}${prefix}`;
+					const result = await getSuggestions(provider, [line], 0, line.length, true);
+					assert.ok(result, line);
+					assert.strictEqual(result.prefix, prefix);
+					const value = prefix.replace("src/ma", "src/main.ts");
+					assert.deepStrictEqual(
+						result.items.map((item) => item.value),
+						[value],
+					);
+					const applied = provider.applyCompletion([line], 0, line.length, result.items[0]!, result.prefix);
+					assert.strictEqual(applied.lines[0], `${before}${value}`);
+				}
+			}
+		});
+
+		test("completes quoted paths after opening wrappers", async () => {
+			setupFolder(baseDir, { files: { "my dir/main.ts": "x" } });
+			const provider = new CombinedAutocompleteProvider([], baseDir);
+			const line = 'see ("my dir/ma';
+			const result = await getSuggestions(provider, [line], 0, line.length, true);
+			assert.ok(result);
+			assert.strictEqual(result.prefix, '"my dir/ma');
+			assert.deepStrictEqual(
+				result.items.map((item) => item.value),
+				['"my dir/main.ts"'],
+			);
+		});
+
+		test("keeps wrappers that are closed inside the path", async () => {
+			setupFolder(baseDir, { files: { "[slug]/page.tsx": "x", "(group)/layout.tsx": "x" } });
+			const provider = new CombinedAutocompleteProvider([], baseDir);
+			for (const [prefix, value] of [
+				["[slug]/pa", "[slug]/page.tsx"],
+				["(group)/la", "(group)/layout.tsx"],
+				["./[slug]/pa", "./[slug]/page.tsx"],
+			]) {
+				const line = `see ${prefix}`;
+				const result = await getSuggestions(provider, [line], 0, line.length, true);
+				assert.ok(result, line);
+				assert.strictEqual(result.prefix, prefix);
+				assert.deepStrictEqual(
+					result.items.map((item) => item.value),
+					[value],
+				);
+			}
 		});
 
 		test("preserves CJK characters in unprefixed Tab completions", async () => {

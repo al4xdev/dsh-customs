@@ -17,21 +17,26 @@ const ref = goal => ({ id: goal.id, revision: goal.revision });
 test('PUBLIC actual GoalService committed event + strictfold + native root scope drive durable sender; zero models/network', { timeout: 20000 }, async () => {
   const directory = root(), profileDir = join(directory, 'profile'), cwd = join(directory, 'workspace'); mkdirSync(profileDir); mkdirSync(cwd);
   const file = join(directory, 'cordis.yml'); writeFileSync(file, '[]\n');
-  const rows = [['llm', 'dsh-llm'], ['session', 'dsh-session'], ['projection', 'dsh-session-projection'], ['agent', 'dsh-agent'],
-    ['system-prompt', 'dsh-system-prompt'], ['tools', 'dsh-tools', { mode: 'native' }],
-    ['agent-loop', 'dsh-agent-loop', { agents: [], maxParallelToolCalls: 2 }], ['preset-registry', 'dsh-agent-preset-registry', { default: 'companion' }],
-    ['goal', 'dsh-goal']].map(([id, name, config]) => ({ id, name: require.resolve(`@deepseek-ai/${name}`), ...(config ? { config } : {}) }));
+  // DSH 0.3 layout in dsh-base/cordis.patch.yml order: the store left dsh-session, agents.create builds
+  // Sessions through ctx.sessionData (in memory without a persistence backend, as on 0.2), tools dispatch
+  // through a root registry instead of ToolRuntime's `mode`, and agent-loop rejects any `agents` key.
+  const rows = [['llm', 'dsh-llm'], ['session', 'dsh-session-store'], ['agent', 'dsh-agent'], ['session-data-persisted', 'dsh-session-data-persisted'],
+    ['projection', 'dsh-session-projection'], ['preset-registry', 'dsh-agent-preset-registry', { default: 'companion' }], ['goal', 'dsh-goal'],
+    ['tools', 'dsh-tools'], ['tool-registry-native', 'dsh-tool-registry-native'], ['system-prompt', 'dsh-system-prompt'],
+    ['agent-loop', 'dsh-agent-loop', { maxParallelToolCalls: 2 }]].map(([id, name, config]) => ({ id, name: require.resolve(`@deepseek-ai/${name}`), ...(config ? { config } : {}) }));
   for (const id of ['companion', 'foreign']) rows.push({ id: `preset-${id}`, name: require.resolve('@deepseek-ai/dsh-agent-preset'), config: {
     id, name: id, description: 'OWN isolated push fixture', order: 0, plugins: [] } });
   const { boot } = await sdk('dsh-app-boot');
   const app = await boot('task101-push-own-isolated', file, [{ insert: rows }], ctx => { ctx.provide('profileContext', { name: 'companion', dir: profileDir }); }, pathToFileURL(anchor).href);
   let source, modelCalls = 0;
   try {
-    const [{ createScope, scopeOf, scopeChainOf }, { OperatorPeer }, { foldGoal }, { symbols }, { LlmAdapter }] = await Promise.all([
+    const [{ scopeOf, scopeChainOf }, { Peer }, { foldGoal }, { symbols }, { LlmAdapter }] = await Promise.all([
       sdk('dsh-scope'), sdk('dsh-client-connection'), sdk('dsh-goal'), sdk('cordis'), sdk('dsh-llm')]);
     let ctx = app;
-    const operator = new OperatorPeer(app);
-    app.provide('connection', { operator });
+    // 0.3 Connection has no `operator`: the caller is an actual owner Peer, and Connection's own in-process
+    // owner Peer (`browserPeer`, dsh-client-connection/src/rpc-host.ts) backs the outbox's ownership check.
+    const operator = new Peer(app, { principal: { kind: 'owner' } });
+    app.provide('connection', { browserPeer: new Peer(app, { principal: { kind: 'owner' } }) });
     class NoModel extends LlmAdapter {
       async resolveModel(provider, id) { return { provider, id, name: id, inputModalities: ['text'] }; }
       stream() { modelCalls++; throw new Error('OWN fixture forbids model dispatch'); }
@@ -42,7 +47,9 @@ test('PUBLIC actual GoalService committed event + strictfold + native root scope
     const agent = await create('companion'); ctx = agent.ctx; const sends = [];
     const ownsSession = id => {
       const a = ctx.get('agents').get(id);
-      return !!a && ctx.get('agents').roots().includes(a) && a.session.header.agentPreset === 'companion' && scopeChainOf(scopeOf(a.ctx)).includes(scopeOf(ctx));
+      // 0.3 removed agents.roots(): a live ordinary Agent is listed and carries no header `origin`.
+      return !!a && ctx.get('agents').list().includes(a) && a.session.header.origin === undefined && a.session.header.agentPreset === 'companion' &&
+        scopeChainOf(scopeOf(a.ctx)).includes(scopeOf(ctx));
     };
     assert.equal(ownsSession(agent.id), true);
     source = createGoalPush(ctx, { scopeOf, scopeChainOf, foldGoal, ownsSession, identityOf: s => s?.identity ?? s?.[symbols.original] ?? s,

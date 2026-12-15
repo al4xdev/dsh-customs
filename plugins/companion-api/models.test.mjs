@@ -15,7 +15,7 @@ function fixture(options = {}) {
       if (name === 'configEditor') return options.noEditor ? undefined : {};
       if (name === 'settings') return { writable: options.writable !== false };
       if (name === 'agentDefaultModel' && options.disappearAfterSave && calls.save > 0) return undefined;
-      if (['sessionController', 'agentDefaultModel', 'llm'].includes(name)) return ctx[name];
+      if (['modelController', 'sessionController', 'agentDefaultModel', 'llm'].includes(name)) return ctx[name];
       return undefined;
     },
     agentDefaultModel: { currentSelection: () => {
@@ -25,8 +25,12 @@ function fixture(options = {}) {
       calls.save++; if (options.saveError) throw new Error('secret-provider-key');
       if (!options.noop) selected = { ...next };
     } },
-    sessionController: { async modelCatalog() { calls.catalog++; if (options.catalogError) throw new Error('secret-provider-key'); return source; },
-      selectModel() { throw new Error('Must not resume a Session'); }, initializeDefaultModel() { throw new Error('Must not initialize OAuth'); } },
+    // DSH 0.3 publishes the catalog on the `models` Remote owner (dsh-api-settings-controller ModelController).
+    modelController: { async catalog() { calls.catalog++; if (options.catalogError) throw new Error('secret-provider-key'); return source; },
+      initializeDefaultModel() { throw new Error('Must not initialize OAuth'); } },
+    // The 0.2 Session controller catalog no longer exists; reaching it is a regression.
+    sessionController: { modelCatalog() { throw new Error('Must not read the removed Session controller catalog'); },
+      selectModel() { throw new Error('Must not resume a Session'); } },
     llm: { async resolveCallConfig(choice) { calls.resolve++; return options.resolved ?? choice; } },
   };
   return { api: createModelSettings(ctx), calls, current: () => ({ ...selected }) };

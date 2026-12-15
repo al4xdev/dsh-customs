@@ -2,7 +2,7 @@ import { lstat, realpath, opendir } from 'node:fs/promises';
 import { isAbsolute, resolve, relative, join, dirname, basename, sep } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { READ_LIMITS, readError } from './read-contracts.mjs';
-import { redact } from './contracts.mjs';
+import { redact, jsonlPersistenceRoot } from './contracts.mjs';
 import { resolveHost } from '../common.mjs';
 const { symbols: { original: serviceOriginal } } = await import(resolveHost('@deepseek-ai/cordis'));
 
@@ -75,9 +75,12 @@ export function createSourceLocator(ctx, codec, options = {}) {
     const native = typeof query?.searchEvents === 'function' && typeof config?.path === 'string' && ['startup', 'first-search', 'never'].includes(config?.openAt);
     const configured = native && config.openAt !== 'never';
     const authorized = options.allowManagedIndex === true;
-    const sourceId = codec.revision([identities.get(binding), queryIds.get(queryBinding) ?? null, persistence.name ?? 'public-persistence', root ?? null, persistence.config?.compression ?? null, native ? [config.path, config.openAt] : null]);
+    // 0.3 names every backend `sessionPersistence`; keep the JSONL label the read side reports.
+    const jsonl = jsonlPersistenceRoot(persistence) !== undefined;
+    const backend = jsonl ? 'session-persistence-jsonl' : persistence.name ?? 'public-persistence';
+    const sourceId = codec.revision([identities.get(binding), queryIds.get(queryBinding) ?? null, backend, root ?? null, persistence.config?.compression ?? null, native ? [config.path, config.openAt] : null]);
     return { sourceId, persistence, query, binding, root: typeof root === 'string' && isAbsolute(root) ? resolve(root) : undefined, compression: persistence.config?.compression ?? 'zstd', nativeSearch: configured && authorized,
-      public: { sourceId, backend: persistence.name ?? 'public-persistence', canonical: 'public-session-persistence', persistenceRoot: typeof root === 'string' && isAbsolute(root) ? redact(root) : null, physicalPaths: persistence.name === 'session-persistence-jsonl' && typeof root === 'string' && isAbsolute(root), logFormat: 'service-decoded; physical version is discovered separately', index: { backend: native ? 'native-sqlite-derived' : 'unavailable', path: native ? redact(config.path) : null, openAt: native ? config.openAt : null, enabled: configured && authorized, reason: !native ? 'provider_unavailable' : !configured ? 'search_disabled' : !authorized ? 'managed_index_not_authorized' : null, writesDerivedCache: configured && authorized, canonicalWrites: false, liveOverlay: native ? 'same-public-service-only; external-reader-unavailable' : 'unavailable', freshness: 'checked-per-candidate; not inferred from mtime', synchronousNativeCall: native } } };
+      public: { sourceId, backend, canonical: 'public-session-persistence', persistenceRoot: typeof root === 'string' && isAbsolute(root) ? redact(root) : null, physicalPaths: jsonl, logFormat: 'service-decoded; physical version is discovered separately', index: { backend: native ? 'native-sqlite-derived' : 'unavailable', path: native ? redact(config.path) : null, openAt: native ? config.openAt : null, enabled: configured && authorized, reason: !native ? 'provider_unavailable' : !configured ? 'search_disabled' : !authorized ? 'managed_index_not_authorized' : null, writesDerivedCache: configured && authorized, canonicalWrites: false, liveOverlay: native ? 'same-public-service-only; external-reader-unavailable' : 'unavailable', freshness: 'checked-per-candidate; not inferred from mtime', synchronousNativeCall: native } } };
   }
   function checkSource(args) {
     const value = source();

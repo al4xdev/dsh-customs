@@ -3,19 +3,30 @@ import { randomUUID } from 'node:crypto';
 const unavailable = () => { const error = new Error('Companion native host unavailable.'); error.code = 'companionHost/unavailable'; return error; };
 // Cordis publishes uid:number|null, not isDisposed. Pin the incarnation across awaits; root uid0 is valid.
 const active = (fiber, uid) => Number.isSafeInteger(uid) && uid >= 0 && fiber?.uid === uid;
+// DSH 0.3 (Cordis 4.0.0-rc.12) removed `ctx.root` for `ctx[Context.root]`, keyed by this global symbol
+// (dsh/docs/upgrade-guide/v0.2.2-rc.2/cordis-root-and-intercept-metadata).
+const ROOT = Symbol.for('cordis.root');
 
-/** Owns lifecycle only; provenance is pinned to the original root and public registry. */
-export function createHostController(ctx, { identityOf, livePresetMounts, createScope, configCurrent = () => true }, install) {
+/**
+ * Owns lifecycle only; provenance is pinned to the original root and public registry.
+ * `presetMounted(key)` must answer, from the real registry, whether `key` is still a live Companion
+ * standing revision: 0.3 no longer exports `livePresetMounts` (dsh-agent-preset-registry/src/index.ts).
+ */
+export function createHostController(ctx, { identityOf, presetMounted, createScope, configCurrent = () => true }, install) {
   // Public diagnostic nonce only: never a scope key, ownership proof or permit.
   const instanceId = randomUUID();
-  const root = ctx.root, rootFiber = root.fiber, ownerFiber = ctx.fiber;
+  const root = ctx[ROOT], rootFiber = root.fiber, ownerFiber = ctx.fiber;
   const rootUid = rootFiber?.uid, ownerUid = ownerFiber?.uid;
   const profile = root.get('profileContext'), directory = profile?.dir;
   const bindings = ['connection', 'agentPresets', 'agents', 'goals', 'sessionProjections', 'typert', 'typertGateway'];
   const captured = new Map(bindings.map(key => [key, identityOf(root.get(key))]));
+  // 0.3 Connection has no single `operator` Peer (guide v0.2.2-rc.2/connection-page-peer): remote callers
+  // get one owner Peer per login, checked per call by the native source. The one Host-wide owner Peer left
+  // is Connection's in-process `browserPeer` (dsh-client-connection/src/rpc-host.ts), which push uses for
+  // its background ownership check; pin that one's lifetime instead.
   const presets = root.get('agentPresets'), connection = root.get('connection');
-  const operator = connection?.operator, operatorContext = operator?.ctx;
-  const operatorFiber = operatorContext?.fiber, operatorUid = operatorFiber?.uid;
+  const hostPeer = connection?.browserPeer, hostPeerContext = hostPeer?.ctx;
+  const hostPeerFiber = hostPeerContext?.fiber, hostPeerUid = hostPeerFiber?.uid;
   let phase = 'pending', reason = 'awaiting-native-preset', retained, scope, sources = [], pushLoaded = false;
   let startupCommitted = false, latched = false, epoch = 0, writer = Promise.resolve(), starting, reconciling, closing;
   const pendingCancel = new Set();
@@ -33,10 +44,11 @@ export function createHostController(ctx, { identityOf, livePresetMounts, create
       }, error => { pendingCancel.delete(onCancel); reject(error); });
     });
   }
-  const current = () => !latched && ctx.root === root && root.fiber === rootFiber && ctx.fiber === ownerFiber && active(rootFiber, rootUid) && active(ownerFiber, ownerUid) &&
+  const current = () => !latched && ctx[ROOT] === root && root.fiber === rootFiber && ctx.fiber === ownerFiber && active(rootFiber, rootUid) && active(ownerFiber, ownerUid) &&
     root.get('profileContext') === profile && ctx.get('profileContext') === profile && profile?.name === 'companion' && profile.dir === directory &&
     configCurrent() && bindings.every(key => captured.get(key) !== undefined && identityOf(root.get(key)) === captured.get(key) && identityOf(ctx.get(key)) === captured.get(key)) &&
-    !!operator && connection.operator === operator && operator.ctx === operatorContext && operatorContext?.fiber === operatorFiber && active(operatorFiber, operatorUid);
+    !!hostPeer && connection.browserPeer === hostPeer && hostPeer.ctx === hostPeerContext && hostPeerContext?.fiber === hostPeerFiber &&
+    hostPeer.signal?.aborted === false && active(hostPeerFiber, hostPeerUid);
   function status() {
     if (phase === 'ready' && !current()) invalidate('source-changed');
     return Object.freeze({ version: 1, instanceId, phase, reason, pushLoaded, startupCommitted,
@@ -88,11 +100,9 @@ export function createHostController(ctx, { identityOf, livePresetMounts, create
       throw error;
     } finally { await check?.[Symbol.asyncDispose](); }
   }
-  const mountFor = key => livePresetMounts(rootFiber).find(m => m.presetId === 'companion' && m.key === key && active(m.fiber, m.fiber?.uid));
   async function installAt(token) {
     if (!current() || token !== epoch) throw unavailable();
-    const mount = mountFor(retained.key), mountUid = mount?.fiber?.uid;
-    if (!mount) throw unavailable();
+    if (await presetMounted(retained.key) !== true || !current() || token !== epoch) throw unavailable();
     scope = createScope(ctx, retained.key);
     const pending = Promise.resolve(install(scope.ctx, { run: operation => runAt(token, operation), invalidate, valid: () => valid(token) })).then(result => {
       if (latched || token !== epoch) for (const source of result.sources) { try { source.close(); } catch {} }
@@ -100,7 +110,7 @@ export function createHostController(ctx, { identityOf, livePresetMounts, create
     });
     const result = await wait(pending);
     sources = result.sources; pushLoaded = result.pushLoaded;
-    if (!current() || token !== epoch || !active(mount.fiber, mountUid)) { closeSources(); throw unavailable(); }
+    if (!current() || token !== epoch || await presetMounted(retained.key) !== true || !current() || token !== epoch) { closeSources(); throw unavailable(); }
   }
   async function start() {
     if (!startupCommitted || latched || phase === 'ready' || reconciling) return;
@@ -149,7 +159,7 @@ export function createHostController(ctx, { identityOf, livePresetMounts, create
               check = await acquire();
               if (!current()) throw unavailable();
               if (token !== epoch) return;
-              if (check.key !== retained.key || !mountFor(check.key)) { invalidate('preset-generation-changed'); return; }
+              if (check.key !== retained.key || await presetMounted(check.key) !== true) { invalidate('preset-generation-changed'); return; }
               await releaseScope();
               if (!current()) throw unavailable();
               if (token !== epoch) return;

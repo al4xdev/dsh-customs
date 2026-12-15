@@ -1,5 +1,5 @@
-// Parallel keyless web discovery: the profile's ctx.web search backend (Google via
-// Antigravity on the owner's profiles), DuckDuckGo HTML and Bing RSS. Each engine fails
+// Parallel keyless web discovery: the profile's ctx.web search backend (the `google`
+// engine, e.g. Gemini grounding), DuckDuckGo HTML and Bing RSS. Each engine fails
 // on its own; results are merged by canonical URL with reciprocal-rank fusion, so a page
 // several engines agree on ranks first.
 import { decodeEntities, overlap, terms } from './passages.mjs';
@@ -197,9 +197,9 @@ export function createEngines({ web, scheduled, fetchImpl = globalThis.fetch, en
 
   async function discover(query, { limit = 10, site, signal, google = !site, brave = google } = {}) {
     const text = site ? `site:${site} ${query}` : query;
-    // Each Google search is a Gemini request (~25 s, counts against the owner's
-    // Antigravity quota) and Brave blocks bursts: site-restricted community lookups use
-    // DuckDuckGo and Bing, which honour `site:`, and the same flag gates both.
+    // A grounded Google search is a Gemini request (~25 s, spends provider quota)
+    // and Brave blocks bursts: site-restricted community lookups use DuckDuckGo
+    // and Bing, which honour `site:`, and the same flag gates both.
     const chosen = engines.filter(engine => (engine !== 'google' || google) && (engine !== 'brave' || (brave && !site)));
     const settled = await Promise.all(chosen.map(async engine => {
       try { return { engine, ...(await withTimeout(s => run[engine](text, limit, s), ENGINE_TIMEOUT[engine], signal, engine)) }; }

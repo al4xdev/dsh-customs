@@ -29,14 +29,18 @@ test('installed SDK: real factory, standard preset, writer ownership and empty t
   const { Context } = await load('cordis'); const ctx = new Context(); ctx.baseUrl = pathToFileURL(anchor).href;
   let host, bridge, calls = 0, literalRequest;
   try {
-    ctx.provide('profileContext', { name: 'dsh-tui', home, dir: profileDir, installAnchor: anchor, overlays: [], startedBundles: ['synthetic-native-standard'] });
+    ctx.provide('profileContext', { name: 'dsh-tui', home, dir: profileDir, installAnchor: anchor, overlayPaths: [], startedBundles: ['synthetic-native-standard'] });
     ctx.provide('shell', { sandboxMode: 'danger-full-access' });
     ctx.provide('goals', { get: () => null });
     ctx.provide('workspaceRegistry', { get: () => undefined, resolveByPath: async () => undefined });
     await ctx.plugin((await load('cordis-plugin-loader')).default, { baseUrl: pathToFileURL(anchor).href });
-    for (const name of ['dsh-llm', 'dsh-session', 'dsh-session-projection', 'dsh-system-prompt', 'dsh-agent']) await ctx.plugin((await load(name)).default);
-    await ctx.plugin((await load('dsh-session-persistence-jsonl')).default, { root: join(home, 'sessions'), compression: 'none' });
-    await ctx.plugin((await load('dsh-tools')).ToolRuntime, { mode: 'native' });
+    // DSH 0.3 layout (dsh-base bundle order): the store left dsh-session, JSONL is a module plugin
+    // under session data, and tools dispatch through a root registry instead of ToolRuntime's `mode`.
+    for (const name of ['dsh-llm', 'dsh-session-store']) await ctx.plugin((await load(name)).default);
+    await ctx.plugin(await load('dsh-session-persistence-jsonl'), { root: join(home, 'sessions'), compression: 'none' });
+    for (const name of ['dsh-session-data-persisted', 'dsh-session-projection', 'dsh-system-prompt', 'dsh-agent']) await ctx.plugin((await load(name)).default);
+    await ctx.plugin((await load('dsh-tools')).ToolRuntime);
+    await ctx.plugin(await load('dsh-tool-registry-native'));
     await ctx.plugin((await load('dsh-user-approval')).default, { policy: 'never' });
     await ctx.plugin((await load('dsh-sandbox-policy')).default, { mode: 'danger-full-access', workspaceRoot: root });
     await ctx.plugin((await load('dsh-permission-presets')).default, { defaultPreset: 'danger-full-access' });
@@ -45,7 +49,8 @@ test('installed SDK: real factory, standard preset, writer ownership and empty t
     const unregister = await ctx.agentPresets.register({ id: 'standard', name: 'Native synthetic Standard', plugins: [{ id: 'native-marker', name: pathToFileURL(marker).href }] });
     ctx.effect(() => unregister);
     const standard = await ctx.agentPresets.resolve('standard'); assert.equal(standard.broken, undefined, JSON.stringify(standard));
-    await ctx.plugin((await load('dsh-agent-loop')).default, { agents: [] });
+    // 0.3 agent-loop has no declarative `agents` config; any such key fails its validation.
+    await ctx.plugin((await load('dsh-agent-loop')).default);
     const { LlmAdapter } = await load('dsh-llm');
     class ForbiddenModel extends LlmAdapter {
       resolveModel(provider, model) { return Promise.resolve({ provider, id: model, name: model, inputModalities: ['text'] }); }
@@ -65,10 +70,11 @@ test('installed SDK: real factory, standard preset, writer ownership and empty t
     const agent = ctx.agents.get(proposal.session_id); assert.ok(agent);
     assert.equal(ctx.agentPresets.composedPreset(agent.ctx), 'standard');
     assert.equal(agent.session.header.agentPreset, 'standard'); assert.equal(agent.session.header.cwd, root);
-    assert.ok(ctx.tools.schemas(agent).some(tool => tool.name === 'native_standard_marker'));
-    assert.equal(ctx.tools.schemas(agent).some(tool => tool.name === 'session_create'), false);
+    // 0.3 removed tools.schemas(scope); getAll(agent) lists what the agent's root offers.
+    assert.ok(ctx.tools.getAll(agent).some(tool => tool.name === 'native_standard_marker'));
+    assert.equal(ctx.tools.getAll(agent).some(tool => tool.name === 'session_create'), false);
     assert.equal(ctx.sandboxPolicy.resolve({ session: agent.session }).mode, 'danger-full-access');
-    assert.equal(ctx.approval.effectivePolicy(agent.session), 'never');
+    assert.equal(ctx.approval.overrideOf(agent.session) ?? ctx.approval.config.policy, 'never');
     assert.equal(calls, 0); assert.equal(agent.status, 'idle');
     assert.equal((await ctx.sessionPersistence.stat(proposal.session_id)).header.agentPreset, 'standard');
     await assert.rejects(ctx.sessionPersistence.open(proposal.session_id, 'write'), /owned|owner/i);
@@ -100,7 +106,7 @@ test('installed SDK: real factory, standard preset, writer ownership and empty t
     assert.equal(ipcResult.ok, true, JSON.stringify(ipcResult));
     const ipcAgent = ctx.agents.get(ipcProposal.session_id);
     assert.ok(ipcAgent); assert.equal(ctx.agentPresets.composedPreset(ipcAgent.ctx), 'standard');
-    assert.ok(ctx.tools.schemas(ipcAgent).some(tool => tool.name === 'native_standard_marker'));
+    assert.ok(ctx.tools.getAll(ipcAgent).some(tool => tool.name === 'native_standard_marker'));
     assert.equal(calls, 1); assert.equal(ipcAgent.status, 'idle');
     assert.equal((await ctx.sessionPersistence.stat(ipcProposal.session_id)).header.cwd, DEDICATED_ROOT);
     await bridge.close(); bridge = undefined;

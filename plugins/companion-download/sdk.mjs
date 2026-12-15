@@ -1,15 +1,13 @@
-import { createRequire } from 'node:module';
 import { pathToFileURL } from 'node:url';
-import { DSH_CLI_PACKAGE } from '../session/host-paths.mjs';
+import { resolveInstalled } from '../session/host-paths.mjs';
 
-// Resolve only public installed packages, both in-tree and in the normal CLI runtime.
+// Resolve only public installed packages: the running install first, then the
+// normal CLI runtime. Resolving from this file first bound the plugin to the
+// repo's node_modules link instead: under npx, or with a test runtime, that is
+// a second SDK instance, and dsh-scope keeps scope parents in a module-level
+// WeakMap, so its scopeParentOf could never see the running Agents' bindings.
 // Never inspect a profile, credential record or private launch token to find imports.
-const bases = [import.meta.url, DSH_CLI_PACKAGE];
 export async function sdk(name) {
-  for (const base of bases) {
-    let filename;
-    try { filename = createRequire(base).resolve(`@deepseek-ai/${name}`); } catch { continue; }
-    return import(pathToFileURL(filename).href);
-  }
-  throw new Error('Companion download public SDK unavailable.');
+  const filename = resolveInstalled(`@deepseek-ai/${name}`, 'Companion download public SDK unavailable.');
+  return import(pathToFileURL(filename).href);
 }

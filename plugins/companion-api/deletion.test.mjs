@@ -4,7 +4,8 @@ import { mkdir, mkdtemp, readdir, stat } from 'node:fs/promises';
 import { join } from 'node:path';
 import { resolveHost } from '../common.mjs';
 import { createDeletion, deletionCodecs } from './deletion.mjs';
-const [{ Context }, { default: Backend }, sessions] = await Promise.all([
+// 0.3: JSONL persistence is a module plugin (no default export; guide v0.2.1-alpha.1/jsonl-persistence-plugin).
+const [{ Context }, Backend, sessions] = await Promise.all([
   import(resolveHost('@deepseek-ai/cordis')), import(resolveHost('@deepseek-ai/dsh-session-persistence-jsonl')), import(resolveHost('@deepseek-ai/dsh-session')),
 ]);
 const signal = () => new AbortController().signal;
@@ -27,6 +28,8 @@ async function fixture(t) {
 
 test('actual native JSONL: live writer prevents removal; closed synthetic chat moves out of corpus recoverably', async t => {
   const f = await fixture(t);
+  // The real 0.3 backend no longer carries the 0.2 JSONL name; deletion must still recognize it.
+  assert.equal(f.ctx.sessionPersistence.name, 'sessionPersistence');
   const handle = await f.create('owned-fixture');
   await assert.rejects(f.remove(command('owned-fixture'), signal()), code('delete-busy'));
   assert.ok(await f.ctx.sessionPersistence.stat(sessions.SessionId('owned-fixture')));
@@ -63,6 +66,9 @@ test('request rejects paths, missing confirmation and accessor objects before ca
 
 test('unsupported persistence and aborted request fail before any filesystem operation', async () => {
   await assert.rejects(createDeletion({ name: 'memory' })(command('chat'), signal()), code('delete-unsupported'));
+  // 0.3 names every backend `sessionPersistence`; a non-JSONL backend with a root and leases is still refused.
+  const fs = { resolveCurrentLog() { assert.fail('unsupported backend reached'); }, acquireWriteLease() { assert.fail('unsupported backend reached'); } };
+  await assert.rejects(createDeletion({ name: 'sessionPersistence', config: { root: '/synthetic' }, stat: async () => assert.fail('unsupported backend reached'), ...fs })(command('chat'), signal()), code('delete-unsupported'));
   const abort = new AbortController(); abort.abort();
   await assert.rejects(createDeletion({})(command('chat'), abort.signal));
 });

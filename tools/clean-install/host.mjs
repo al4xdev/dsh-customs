@@ -29,7 +29,10 @@ const statOrNull = path => lstat(path).catch(error => { if (error.code === 'ENOE
 
 export async function installHost({ home = process.env.HOME, repo = repoDefault } = {}) {
   const paths = installationPaths(home, repo);
-  assert(Number(process.versions.node.split('.')[0]) >= 24, 'Node24 or newer required');
+  // DSH 0.3 declares engines.node "^24.22.3 || >=26.13.1": odd 25.x and older 24/26 lines are out.
+  const [major, minor, patch] = process.versions.node.split('.').map(Number);
+  const atLeast = (m, p) => minor > m || (minor === m && patch >= p);
+  assert((major === 24 && atLeast(22, 3)) || (major === 26 && atLeast(13, 1)) || major > 26, 'Node ^24.22.3 || >=26.13.1 required (DSH 0.3 engines)');
   assert.equal(await realpath(home), home, 'HOME must be canonical');
   assert.equal(await realpath(repo), repo, 'Repository must be canonical');
   for (const path of [paths.install, paths.build, join(repo, 'node_modules'), join(repo, 'sources/pi-ai/node_modules')]) {
@@ -70,7 +73,7 @@ export async function installHost({ home = process.env.HOME, repo = repoDefault 
   for (const [command, expected] of [[npm, versions.npm], [join(toolchain, 'node_modules/.bin/pnpm'), versions.pnpm], [join(toolchain, 'node_modules/.bin/esbuild'), versions.esbuild]]) {
     assert.equal(run(command, ['--version'], toolchain).trim(), expected);
   }
-  await writePackage(seed, { private: true, dependencies: { '@deepseek-ai/dsh': versions.dsh, '@earendil-works/pi-ai': '0.87.1' } });
+  await writePackage(seed, { private: true, dependencies: { '@deepseek-ai/dsh': versions.dsh, '@earendil-works/pi-ai': '1.10.0' } });
   run(npm, installArgs, seed);
   const manifest = await loadForkManifest();
   const forks = await buildForks({ sourcesRoot: sources, artifactsRoot: artifacts, toolchainRoot: toolchain, env, manifest, npmExecutable: npm,
@@ -80,12 +83,11 @@ export async function installHost({ home = process.env.HOME, repo = repoDefault 
   // source into artifacts before patching/compiling, so the snapshot stays untouched.
   const piSource = join(repo, 'sources/pi-ai');
   run(npm, ['ci', '--include=dev', '--ignore-scripts', '--no-audit', '--no-fund'], piSource);
-  const catalog = join(repo, 'tools/clean-install/catalog');
-  const pi = await preparePi({ sourceRoot: piSource, dependencyRoot: join(piSource, 'node_modules'), seedNodeModules: join(seed, 'node_modules'), artifactsRoot: join(artifacts, 'pi-ai'), expectedSourceDigest: snapshotDigest, catalogOverlay: await statOrNull(catalog) ? catalog : undefined },
+  const pi = await preparePi({ sourceRoot: piSource, dependencyRoot: join(piSource, 'node_modules'), seedNodeModules: join(seed, 'node_modules'), artifactsRoot: join(artifacts, 'pi-ai'), expectedSourceDigest: snapshotDigest },
     { runner: (command, args, options) => run(command === 'npm' ? npm : command, args, options.cwd) });
 
   env.NODE_ENV = 'production';
-  await writePackage(paths.install, runtimePackage({ tui: forks.components.tui.artifact, antigravity: forks.components.antigravity.artifact, pi: pi.artifact }));
+  await writePackage(paths.install, runtimePackage({ tui: forks.components.tui.artifact, pi: pi.artifact }));
   run(npm, installArgs, paths.install);
   const ptyPath = join(paths.install, 'node_modules/node-pty/package.json');
   let native = { package: 'node-pty', installed: false };

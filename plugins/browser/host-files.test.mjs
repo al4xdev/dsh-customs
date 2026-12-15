@@ -9,8 +9,8 @@ import { HostFiles } from './host-files.mjs';
 
 const require = hostRequire();
 const load = name => import(require.resolve(`@deepseek-ai/${name}`));
-const [{ Context }, llm, sessions, policy] = await Promise.all([
-  load('cordis'), load('dsh-llm'), load('dsh-session'), load('dsh-sandbox-policy'),
+const [{ Context }, llm, sessions, store, persistence, data, policy] = await Promise.all([
+  load('cordis'), load('dsh-llm'), load('dsh-session'), load('dsh-session-store'), load('dsh-session-persistence-jsonl'), load('dsh-session-data-persisted'), load('dsh-sandbox-policy'),
 ]);
 const base = fileURLToPath(new URL('../../.dumps/tasks/task05-host-files-tests/', import.meta.url));
 await mkdir(base, { recursive: true });
@@ -27,13 +27,19 @@ async function fixture() {
   const handles = [];
   try {
     await ctx.plugin(llm.default);
-    await ctx.plugin(sessions.default);
+    // DSH 0.3 layout (dsh-base bundle order): the store left dsh-session and projections read
+    // session data, whose provider here is JSONL persistence in a private fixture root.
+    await ctx.plugin(store.default);
+    await ctx.plugin(persistence, { root: join(directory, 'sessions'), compression: 'none' });
+    await ctx.plugin(data.default);
     await ctx.plugin((await load('dsh-session-projection')).default);
     await ctx.plugin(policy.default, { mode: 'danger-full-access', workspaceRoot: cwd });
     await ctx.plugin((await load('dsh-fs-local')).default, { cwd });
     await ctx.plugin((await load('dsh-subprocess-local')).default);
     await ctx.plugin((await load('dsh-sandbox-local')).default, { probeTimeoutMs: 1000 });
-    const session = ctx.sessions.create(sessions.SessionId(`host-files-${randomUUID()}`), { meta: { cwd } });
+    // 0.3 removed sessions.create: build the data, then prepare/enter/announce the live Session.
+    const session = ctx.sessions.prepare(await ctx.sessionData.create(sessions.buildSessionHeader(sessions.SessionId(`host-files-${randomUUID()}`), { cwd })), { mode: 'create' });
+    ctx.sessions.enter(session); ctx.sessions.announce(session);
     const agent = { session };
     const ownerId = `bo_${randomUUID()}`;
     const record = {

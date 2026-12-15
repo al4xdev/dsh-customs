@@ -1,5 +1,6 @@
 import { appModelError } from './app-models.mjs';
 import { sdk } from './sdk.mjs';
+import { rootOf } from './root.mjs';
 import { createBoundLocalDiscovery } from './bound-local-discovery.mjs';
 import { createLocalModelPolicy } from './local-model-policy.mjs';
 import { locateLocalProviderOwner } from './local-provider-owner.mjs';
@@ -9,14 +10,14 @@ const unavailable = () => appModelError('model-unavailable');
 
 /** Trusted JS composition options ONLY. Construction does not require Loader/LLM or HTTP. */
 export function createCompanionLocalPolicy(ctx, { ownerId, trustedBaseURL, serverAuthMode, fetchImpl, timeoutMs } = {}) {
-  const root = ctx.root, observer = ctx.fiber, rootFiber = root.fiber;
+  const root = rootOf(ctx), observer = ctx.fiber, rootFiber = root.fiber;
   const observerUid = observer.uid, rootUid = rootFiber.uid;
   const profile = ctx.get('profileContext'), directory = profile?.dir;
   let discovery, assembled = false, closed = false, ready = false, readyIdentity, stopReady;
   const close = () => { closed = true; stopReady?.(); return discovery?.close() ?? Promise.resolve(); };
   const fail = () => { close(); throw unavailable(); };
   const scopeCurrent = () => {
-    if (closed || ctx.root !== root || ctx.fiber !== observer || root.fiber !== rootFiber || observer.uid === null || rootFiber.uid === null || observer.uid !== observerUid || rootFiber.uid !== rootUid ||
+    if (closed || rootOf(ctx) !== root || ctx.fiber !== observer || root.fiber !== rootFiber || observer.uid === null || rootFiber.uid === null || observer.uid !== observerUid || rootFiber.uid !== rootUid ||
         profile?.name !== 'companion' || typeof directory !== 'string' || !directory.startsWith('/') || ctx.get('profileContext') !== profile || root.get('profileContext') !== profile || profile.dir !== directory) fail();
   };
   const observeReady = () => {

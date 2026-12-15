@@ -20,7 +20,7 @@ function fixture(options = {}) {
       open: async (id, access) => { assert.equal(id, header.id); calls.opened.push(access); return { read: async (offset, length) => { calls.reads.push([offset, length]); if (options.failRead) throw new Error('read fail'); return { events: events.slice(offset, offset + length) }; }, close: async () => { calls.closed++; } }; },
     },
     sessionQuery: { observeSession: async () => ({ source: 'live', cursor: 69, get events() { throw new Error('must not materialize full query log'); }, [Symbol.dispose]() { calls.queryDisposed = true; } }) },
-    sessionProjections: { cachedSnapshot: () => ({ asOfSeq: 4, values: { inbox: { 'next-turn': [], 'next-step': [] } } }) },
+    sessionProjections: { getProjections: () => ({ asOfSeq: 4, values: { inbox: { 'next-turn': [], 'next-step': [] } }, meta: {} }) },
     approval: { request: async req => { calls.approvals.push(req); if (options.onApproval) options.onApproval(); return options.outcome ?? 'allowed-once'; } },
   };
   const bridge = options.bridge ?? { discoverBridges: async () => ({ bridges: [] }) };

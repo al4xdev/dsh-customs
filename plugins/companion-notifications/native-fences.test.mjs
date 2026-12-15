@@ -11,7 +11,12 @@ test('actual SDK delegated Agent completion and seeded replay never notify the r
   const f = await fixture();
   try {
     const root = (await f.create()).agent;
-    const child = (await f.create('companion', { parentAgent: root, meta: { origin: 'subagent', delegationDepth: 1 } })).agent;
+    // DSH 0.3 removed create()'s parentAgent owner and AgentRegistry.roots() (upgrade guide v0.2.1-rc.3
+    // subagent-runtime-ownership): the delegated child is a live listed Agent, fenced only by its header.
+    const child = (await f.create('companion', { meta: { origin: 'subagent', parentSession: root.id, delegationDepth: 1 } })).agent;
+    assert.equal(f.app.agents.roots, undefined);
+    assert.ok(f.app.agents.list().includes(child));
+    assert.equal(child.session.header.origin, 'subagent');
     const delegated = f.app.goals.create(child, { objective: 'owned delegated service fixture; not delegated tool authority' });
     f.app.goals.complete(child, ref(delegated));
     const sink = new MockSink(f.profileDirectory);
@@ -19,9 +24,16 @@ test('actual SDK delegated Agent completion and seeded replay never notify the r
     let goal = f.app.goals.create(root, { objective: 'owned completed source for replay' });
     goal = f.app.goals.complete(root, ref(goal));
     assert.equal(sink.read().events.length, 1);
-    const seed = root.session.snapshotEvents();
-    const { SessionLogOffset } = await load('dsh-session');
-    const fork = (await f.create('companion', { seed, inheritedEventCount: SessionLogOffset(seed.length), meta: { parentSession: root.id, isSeeded: true } })).agent;
+    const fork = (await f.fork(root)).agent;
+    // A 0.3 ordinary fork is a listed Companion Agent with no parent or origin (upgrade guide
+    // v0.2.1-rc.3 independent-session-forks): its seeded header (and the inherited end-seed marker
+    // after the replayed completion) keeps it from notifying.
+    assert.ok(f.app.agents.list().includes(fork));
+    assert.equal(fork.session.header.isSeeded, true);
+    assert.equal(fork.session.header.parentSession, undefined);
+    assert.equal(fork.session.header.origin, undefined);
+    assert.equal(fork.session.header.agentPreset, 'companion');
+    assert.equal(f.app.agentPresets.composedPreset(fork.ctx), 'companion');
     assert.equal(f.app.goals.get(fork).id, goal.id);
     assert.equal(f.app.goals.get(fork).activation, 'disarmed');
     assert.equal(sink.read().events.length, 1, 'replay itself has no completion edge');

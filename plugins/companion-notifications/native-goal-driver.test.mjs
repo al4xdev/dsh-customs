@@ -44,11 +44,17 @@ test('actual native driver queues exact source on human rearm; complete-vs-await
     assert.equal(agent.session.snapshotEvents().filter(e => e.type === 'user/message' && e.data.source.kind === 'goal').length, 0);
     assert.equal(new MockSink(f.profileDirectory).read().events.length, 1);
     assert.equal(f.modelCalls, 0);
-    const tools = f.app.tools.schemas(agent).map(t => t.name);
+    // DSH 0.3 removed tools.schemas(scope): getAll(agent) lists what the agent's root registry offers,
+    // and execute takes a model-shaped call batch (dsh-tools/src/index.ts, dsh-tools/src/registry.ts).
+    assert.equal(f.app.tools.schemas, undefined);
+    const tools = f.app.tools.getAll(agent).map(t => t.name);
     assert.ok(['get_goal', 'create_goal', 'update_goal'].every(name => tools.includes(name)));
     const { ToolCallId } = await load('dsh-llm');
-    const rejected = await f.app.tools.execute({ name: 'create_goal', callId: ToolCallId('own-outside-driver'), arguments: { objective: 'must reject' }, agent, signal: new AbortController().signal });
+    const batch = await f.app.tools.execute({ calls: [{ type: 'tool-call', id: ToolCallId('own-outside-driver'), name: 'create_goal', arguments: JSON.stringify({ objective: 'must reject' }) }], agent, signal: new AbortController().signal });
+    assert.equal(batch.results.length, 1);
+    const rejected = batch.results[0].result;
     assert.equal(rejected.isError, true); assert.match(JSON.stringify(rejected), /GOAL_TOOL_DRIVER_REQUIRED/);
+    assert.equal(f.app.goals.get(agent).revision, complete.revision, 'the rejected tool call changed no goal');
     assert.equal(scope.scopeOf(agent.ctx), agent);
   } finally { release.resolve(); await f.close(); }
 });
@@ -62,19 +68,24 @@ test('actual instructions plugin loads proposal from immutable session cwd befor
     const { createUserMessage } = await load('dsh-llm');
     const { agentEvents } = await load('dsh-agent');
     const message = createUserMessage({ content: [{ type: 'text', text: 'owned loading fixture' }], source: { kind: 'user' } });
-    const decision = await agentEvents(f.app, agent).waterfall('agent/pre-step', { messages: [message], turn: 1, step: 1, signal: new AbortController().signal }, () => Promise.resolve({ kind: 'enter', messages: [message] }));
+    // DSH 0.3 pre-step payloads also carry the step's fixed modelSelection (dsh-agent/src/runtime-types.ts).
+    const decision = await agentEvents(f.app, agent).waterfall('agent/pre-step', { messages: [message], turn: 1, step: 1, signal: new AbortController().signal, modelSelection: { provider: 'task99-no-model', model: 'never' } }, () => Promise.resolve({ kind: 'enter', messages: [message] }));
     const instruction = decision.messages.find(m => m.source.kind === 'agent-instructions');
     assert.ok(instruction); assert.equal(instruction.source.baseline, true);
     assert.ok(instruction.content[0].text.includes('Instructions from: AGENTS.md'));
     assert.ok(instruction.content[0].text.includes(proposal));
     assert.ok(instruction.source.changes.some(change => change.path === 'AGENTS.md' && change.action === 'set'));
+    // Without the fixture's empty DSH_HOME/DSH_AGENTS_HOME the mounted 0.3 loader would also add the
+    // owner's user-global chain (~/.dsh/AGENTS.md) here, since the row can no longer pin dshHome.
+    assert.deepEqual(instruction.source.changes.map(change => change.path), ['AGENTS.md']);
     assert.equal(f.modelCalls, 0);
     // The PUBLIC discovery function evaluates only the session cwd: a workspace
     // without AGENTS.md contributes nothing until the reviewed proposal is installed,
-    // and no global/home instructions are read from the empty dshHome.
+    // and no global/home instructions are read from the empty homes. DSH 0.3 adds the
+    // shared agents root to the user-global chain (dsh-agent-instructions/src/files.ts DiscoverOptions).
     const instructions = await load('dsh-agent-instructions');
     const future = join(f.root, 'future-workspace'); await mkdir(join(future, '.git'), { recursive: true });
-    const discovered = await instructions.discoverBaselineInstructionFiles({ cwd: future, dshHome: join(f.root, 'empty-home') });
+    const discovered = await instructions.discoverBaselineInstructionFiles({ cwd: future, dshHome: join(f.root, 'empty-home'), agentsHome: join(f.root, 'empty-agents-home') });
     assert.equal(discovered.some(row => row.absolutePath.startsWith(future)), false, 'absent proposal is never claimed as loaded');
     assert.equal(discovered.some(row => !row.absolutePath.startsWith(f.root)), false, 'no instructions outside the fixture are read');
   } finally { await f.close(); }

@@ -10,7 +10,7 @@ import { BrowserError } from './errors.mjs';
 
 const require = hostRequire();
 const load = name => import(require.resolve(`@deepseek-ai/${name}`));
-const [{ Context }, llm, sessions, scope, tools, policy] = await Promise.all([load('cordis'), load('dsh-llm'), load('dsh-session'), load('dsh-scope'), load('dsh-tools'), load('dsh-sandbox-policy')]);
+const [{ Context }, llm, sessions, store, persistence, data, scope, tools, nativeRegistry, policy] = await Promise.all([load('cordis'), load('dsh-llm'), load('dsh-session'), load('dsh-session-store'), load('dsh-session-persistence-jsonl'), load('dsh-session-data-persisted'), load('dsh-scope'), load('dsh-tools'), load('dsh-tool-registry-native'), load('dsh-sandbox-policy')]);
 const base = fileURLToPath(new URL('../../.dumps/tasks/task05-browser-tests/', import.meta.url));
 await mkdir(base, { recursive: true });
 
@@ -18,14 +18,20 @@ async function fixture(mode = 'danger-full-access', profile = {}) {
   const cwd = await mkdtemp(join(base, 'host-'));
   const ctx = new Context();
   await ctx.plugin(llm.default);
-  await ctx.plugin(sessions.default);
+  // DSH 0.3 layout (dsh-base bundle order): the store left dsh-session and projections read
+  // session data, whose provider here is JSONL persistence in a private fixture root.
+  await ctx.plugin(store.default);
+  await ctx.plugin(persistence, { root: await mkdtemp(join(base, 'sessions-')), compression: 'none' });
+  await ctx.plugin(data.default);
   await ctx.plugin((await load('dsh-session-projection')).default);
   await ctx.plugin(policy.default, { mode, workspaceRoot: cwd });
   await ctx.plugin((await load('dsh-fs-local')).default, { cwd });
   await ctx.plugin((await load('dsh-subprocess-local')).default);
   await ctx.plugin((await load('dsh-sandbox-local')).default, { probeTimeoutMs: 1000 });
   await ctx.plugin((await load('dsh-system-prompt')).default);
-  await ctx.plugin(tools.ToolRuntime, { mode: 'native' });
+  // 0.3: ToolRuntime has no `mode`; the native root registry offers every registration.
+  await ctx.plugin(tools.ToolRuntime);
+  await ctx.plugin(nativeRegistry);
   await ctx.plugin((await load('dsh-attachment-local')).default, { dshHome: join(cwd, 'attachment-home') });
   class FixtureAdapter extends llm.LlmAdapter {
     async resolveModel(provider, model) { return { provider, id: model, name: model, inputModalities: ['text', 'image'] }; }
@@ -35,16 +41,23 @@ async function fixture(mode = 'danger-full-access', profile = {}) {
   const installed = install(ctx, { browserCache: join(process.env.HOME, '.cache', 'dsh-browser', 'task05-stable'), ...profile });
   ctx.tools.register({ name: 'safe_fixture', description: 'Safe test-only tool', parameters: { type: 'object', properties: {}, additionalProperties: false }, output: { schema: { type: 'string' }, render: (_args, value) => [{ type: 'text', text: value }] }, execute: async () => 'safe' });
   let count = 0;
-  function agent(parent = ctx) {
-    const session = ctx.sessions.create(sessions.SessionId(`browser-${Math.random()}`), { meta: { cwd } });
+  // 0.3 removed sessions.create: build the data, then prepare/enter/announce the live Session.
+  async function agent(parent = ctx) {
+    const created = await ctx.sessionData.create(sessions.buildSessionHeader(sessions.SessionId(`browser-${Math.random()}`), { cwd }));
+    const session = ctx.sessions.prepare(created, { mode: 'create' });
+    ctx.sessions.enter(session); ctx.sessions.announce(session);
     session.append('request/header', { reason: 'fixture', header: { config: { provider: 'browser-fixture', model: 'image' } } });
     const agent = { session, options: { provider: 'browser-fixture', model: 'image' } };
     const owned = scope.createScope(parent, agent); agent.ctx = owned.ctx;
     return agent;
   }
-  const owner = agent();
-  const call = (operation, args = {}, refs = {}, current = owner, signal = AbortSignal.timeout(55000)) => ctx.tools.execute({ name: 'browser', callId: llm.ToolCallId(`browser-call-${++count}`), arguments: { operation, args, ...refs }, agent: current, signal });
-  return { ctx, cwd, owner, agent, call, ...installed, async close() { await installed.broker.close(); await ctx.fiber.dispose(); } };
+  const owner = await agent();
+  // 0.3 executes model batches: raw JSON arguments in, one settled result per call out.
+  const call = async (operation, args = {}, refs = {}, current = owner, signal = AbortSignal.timeout(55000)) => (await ctx.tools.execute({
+    calls: [{ type: 'tool-call', id: llm.ToolCallId(`browser-call-${++count}`), name: 'browser', arguments: JSON.stringify({ operation, args, ...refs }) }],
+    agent: current, signal })).results[0].result;
+  const schemas = target => ctx.tools.getAll(target).map(({ name }) => ({ name }));
+  return { ctx, cwd, owner, agent, call, schemas, ...installed, async close() { await installed.broker.close(); await ctx.fiber.dispose(); } };
 }
 
 function ok(result) {
@@ -55,14 +68,14 @@ function ok(result) {
 test('one native inherited root; discovery bounded; child filter and invalid leaf cannot launch', async () => {
   const f = await fixture();
   try {
-    assert.equal(f.ctx.tools.schemas(f.owner).filter(row => row.name === 'browser').length, 1);
+    assert.equal(f.schemas(f.owner).filter(row => row.name === 'browser').length, 1);
     const help = ok(await f.call('help'));
     assert.ok(help.data.items.length <= 12); assert.equal(help.imageRefs.length, 0);
     assert.equal(f.broker.owner(f.owner).slot, null);
     const describe = ok(await f.call('describe', {}, { path: 'media.screenshot' }));
     assert.equal(describe.data.operation, 'media.screenshot');
-    const child = f.agent(f.owner.ctx); child.ctx.get('tools').restrict({ allow: ['safe_fixture'] });
-    assert.equal(f.ctx.tools.schemas(child).some(row => row.name === 'browser'), false);
+    const child = await f.agent(f.owner.ctx); child.ctx.get('tools').restrict({ allow: ['safe_fixture'] });
+    assert.equal(f.schemas(child).some(row => row.name === 'browser'), false);
     const hidden = await f.call('session.open', {}, {}, child);
     assert.equal(hidden.isError, true); assert.equal(hidden.error.info.code, 'UNKNOWN_TOOL');
     assert.equal(f.broker.records.size, 1);
@@ -111,6 +124,20 @@ test('native hook and execute agree on misplaced metadata; errors teach recovery
   } finally { await f.close(); }
 });
 
+// DSH 0.3 hands the hook the definition dispatch will run (exec.definition); an execution-host
+// registry may offer a copy whose `origin` is ours. Other entries named browser pass through.
+test('pre-execute owns its definition and host copies of it, never unknown or foreign browser entries', async () => {
+  const f = await fixture('read-only');
+  try {
+    const decide = definition => f.ctx.waterfall('tools/pre-execute', { name: 'browser', arguments: { operation: 'session.open', args: {} }, agent: f.owner, definition, signal: AbortSignal.timeout(5000) }, () => Promise.resolve({ kind: 'allow' }));
+    assert.equal((await decide(f.definition)).kind, 'deny');
+    assert.equal((await decide({ ...f.definition, execute: async () => 'host copy', origin: f.definition })).kind, 'deny');
+    assert.equal((await decide(undefined)).kind, 'allow');
+    assert.equal((await decide({ ...f.definition, execute: async () => 'foreign' })).kind, 'allow');
+    assert.equal(f.broker.records.size, 0);
+  } finally { await f.close(); }
+});
+
 test('real native managed SDK worker targets owned Pages and delivers native screenshot image', { timeout: 90000 }, async () => {
   const f = await fixture();
   const html = '<!doctype html><title>Same fixture</title><h1>Owned fixture</h1><button onclick="window.count++;document.querySelector(\'output\').textContent=window.count">Increment</button><output>0</output><script>window.count=0</script>';
@@ -124,7 +151,7 @@ test('real native managed SDK worker targets owned Pages and delivers native scr
     assert.equal(pages.length, 1);
     const pageId = pages[0].pageId;
     ok(await f.call('page.navigate', { url, sessionId, pageId }));
-    const foreignOwner = f.agent();
+    const foreignOwner = await f.agent();
     const foreign = await f.call('page.navigate', { url, sessionId, pageId }, {}, foreignOwner);
     assert.equal(foreign.isError, true); assert.equal(foreign.error.info.code, 'SESSION_NOT_FOUND');
     assert.equal(f.broker.owner(foreignOwner).slot, null);
@@ -288,7 +315,7 @@ test('two real Agents sharing a cwd cannot use each other’s sessions, pages or
   try {
     const parent = ok(await f.call('session.open'));
     const image = ok(await f.call('media.screenshot', {}, { sessionId: parent.refs.sessionId, pageId: parent.refs.pageId }));
-    const child = f.agent(f.owner.ctx);
+    const child = await f.agent(f.owner.ctx);
     const childSession = ok(await f.call('session.open', {}, {}, child));
     assert.notEqual(childSession.refs.sessionId, parent.refs.sessionId);
     assert.notEqual(f.broker.owner(child).ownerId, f.broker.owner(f.owner).ownerId);
@@ -383,7 +410,7 @@ test('native Agent scope disposal joins its worker without a global event and re
     assert.equal(record.disposed, true); assert.equal(record.slot, null);
     assert.equal(slot.transport.cleanup.ownedRangeEmpty, true);
     assert.equal(f.broker.capacity.snapshot().reserved.workers, 0);
-    const replacement = f.agent();
+    const replacement = await f.agent();
     const stale = await f.call('session.status', {}, { sessionId: opened.refs.sessionId }, replacement);
     assert.equal(stale.isError, true); assert.equal(stale.error.info.code, 'SESSION_NOT_FOUND');
     const fresh = ok(await f.call('session.open', {}, {}, replacement));

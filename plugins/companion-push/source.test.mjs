@@ -33,14 +33,16 @@ test('authenticated exact peer only; role/source/user/wire claims cannot substit
     assert.equal((await f.call('register', invalid)).error.code, 'goalPush/invalid-request');
     assert.equal(f.state().devices.length, 0);
     await receipt(f);
-    f.services.connection = { operator: f.operator };
+    f.services.connection = { browserPeer: f.hostPeer };
     assert.equal((await f.call('register', f.request())).error.code, 'goalPush/operator-required');
   } finally { f.close(); }
 });
 
 test('profile/context/operator replacement or disposed peer cannot access receipts', async () => {
+  // 0.3: the pinned Connection authority is its in-process owner Peer; the caller is any live genuine owner Peer.
   for (const mutate of [f => { f.profile.name = 'other'; }, f => { f.services.profileContext = { ...f.profile }; },
-    f => { f.services.connection.operator = { ctx: f.operator.ctx }; }, f => { f.operator.ctx.fiber.isDisposed = true; }]) {
+    f => { f.services.connection.browserPeer = f.peer('own-replacement', 3); }, f => { f.dispose(f.hostPeer); },
+    f => { f.dispose(f.operator); }, f => { f.operator.principal = { kind: 'share-viewer' }; }, f => { f.operator.ctx.fiber.uid = null; }]) {
     const f = fixture();
     try { const r = f.request(); await receipt(f, r); mutate(f); assert.equal((await f.call('status', { version: 1, deviceId: r.deviceId, authGeneration: 1 })).ok, false); }
     finally { f.close(); }

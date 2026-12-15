@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { parseRequest, parseLiveDescription, LIVE_SCHEMAS, cursorCodec, boundedPage, previewEvent, publicHeader, redact, OPERATIONS, DEFAULT_BYTES, MAX_BYTES, DEFAULT_LIST_LIMIT, DEFAULT_INSPECT_LIMIT, MAX_ROWS, WRITER_STATES } from './contracts.mjs';
+import { parseRequest, parseLiveDescription, LIVE_SCHEMAS, cursorCodec, boundedPage, previewEvent, publicHeader, redact, jsonlPersistenceRoot, OPERATIONS, DEFAULT_BYTES, MAX_BYTES, DEFAULT_LIST_LIMIT, DEFAULT_INSPECT_LIMIT, MAX_ROWS, WRITER_STATES } from './contracts.mjs';
 import { discoverTargets, DEFAULT_ROOT } from './discovery.mjs';
 import { createReadSide, previewCutEvent } from './read-side.mjs';
 import { usesReadRouter } from './read-contracts.mjs';
@@ -83,7 +83,7 @@ export function createController(ctx, options = {}) {
   let fileController, fileBinding;
   function fileReader() {
     const persistence = ctx.sessionPersistence;
-    if (persistence?.name !== 'session-persistence-jsonl' || !persistence.config?.root?.startsWith('/')) throw fileError('backend_unavailable', 'Recent-file navigation requires the configured JSONL persistence root');
+    if (!jsonlPersistenceRoot(persistence)) throw fileError('backend_unavailable', 'Recent-file navigation requires the configured JSONL persistence root');
     const binding = `${persistence.config.root}:${persistence.config.compression ?? 'zstd'}`;
     if (binding !== fileBinding) {
       fileController?.clear();
@@ -212,8 +212,11 @@ export function createController(ctx, options = {}) {
       target = live.targets.get(args.sessionId);
       warnings = live.warnings;
       if (target?.agent) {
-        const cut = ctx.sessionProjections.cachedSnapshot(target.agent.session, ['inbox']);
-        if (cut) projection = { source: 'live-cached-projection', asOfSeq: cut.asOfSeq, pendingNextTurn: cut.values.inbox?.['next-turn']?.length ?? 0, pendingNextStep: cut.values.inbox?.['next-step']?.length ?? 0, complete: false };
+        // DSH 0.3 removed cachedSnapshot; getProjections is the synchronous read at the live log end.
+        // The inbox wire view is the two queues only (claims stay host-side), hence complete: false.
+        const cut = ctx.sessionProjections.getProjections(target.agent.session, ['inbox']);
+        const inbox = cut?.values?.inbox;
+        if (inbox) projection = { source: 'live-projection', asOfSeq: cut.asOfSeq, pendingNextTurn: inbox['next-turn']?.length ?? 0, pendingNextStep: inbox['next-step']?.length ?? 0, complete: false };
       }
       if (queryCut) warnings.push(`${queryCut.canonicalRead ? 'Canonical read' : 'Query'} watermark ${queryCut.asOfSeq} (source ${queryCut.source}); persisted tail independently verified at ${inspectedEventCount} events.`);
     }

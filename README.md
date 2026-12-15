@@ -1,62 +1,116 @@
-# dsh-customs — DSH Workshop, Plugins & Companion
+# dsh-customs — DSH Plugins, Forks & Companion
 
-A modular monorepo containing extensions, LLM resilience controllers, the native Android Companion app, and workshop tooling for the DeepSeek Harness (DSH) ecosystem.
+Plugins, pinned forks and install tooling for the DeepSeek Harness (DSH), plus the
+native Android Companion app. The runtime is built from pinned sources by
+`tools/clean-install/`; personal configuration lives in dotfiles, not here.
 
-> **Welcome to the workshop!**  
-> Whether you're exploring custom DSH plugins, looking for Android integration patterns, or building resilient LLM workflows, here is where to start:
-> - **[DSH Plugins](plugins/README.md):** Modular plugins for file operations (`trash`, `list`, `apply-patch`), deep research (`research`), browser automation (`browser`), audio (`music`), cost-aware scheduling (`peak-gate`), and session resilience.
-> - **[Android Companion](android/companion/README.md):** Native Jetpack Compose mobile client with zero-trust token handshakes, secure local downloads, and live session interaction.
-> - **[Tools & Tooling](tools/task10-profile/README.md):** Offline prompt auditing, profile portability, and clean container builds.
+- **[DSH Plugins](plugins/README.md):** recoverable removal (`trash`), research
+  (`research`), browser automation (`browser`), managed plans, cost-aware scheduling
+  (`peak-gate`), LLM resilience and the Companion host plugins.
+- **[Android Companion](android/companion/README.md):** Jetpack Compose client with
+  token handshakes, protected downloads and live session interaction.
+- **[Agent rules](AGENTS.md):** the repositories in this directory and the prompt audit.
 
 ---
+
+## Current Runtime
+
+| Component | Version / pin | Source |
+| --- | --- | --- |
+| DSH | `@deepseek-ai/dsh` 0.3.0-rc.1, `@deepseek-ai/cordis` 4.2.0 | npm; one Cordis copy enforced by override |
+| pi-ai | `@earendil-works/pi-ai` `1.10.0+alex.codex-default.3e49b1f07999` | built by the installer from `sources/pi-ai`: upstream pi v1.10.0 (commit `23b38e60`) plus three owner patches |
+| TUI | `@deepseek-harness-tui/dsh-tui` 0.21.2 | fork `al4xdev/dsh-TUI`, branch `custom` at `b7e5aabb`: upstream v0.21.2 plus the stack in `frontend/dsh-tui/FORK.md` |
+| Node | `^24.22.3 \|\| >=26.13.1` (DSH 0.3 engines) | this machine runs 26.15.0 through nvm |
+| Toolchain | npm 12.2.0, pnpm 11.21.0, esbuild 0.28.2, node-pty 1.2.0-beta.15 | `versions` in `tools/clean-install/install.mjs` |
+
+The TUI pin lives in [`tools/clean-install/forks-manifest.json`](tools/clean-install/forks-manifest.json),
+the only fork in it. The installer also applies two hash-guarded SDK patches, and refuses
+an SDK build whose hashes it has not reviewed:
+
+- `protocol.mjs`: the session event catalog accepts `agent/self-heal`, so sessions
+  with self-heal audits reopen;
+- `agent-instructions.mjs`: the owner's AGENTS/CLAUDE files are standing rules, not
+  optional guidance.
 
 ## Why These Forks and Plugins Exist (Design Rationale)
 
-This repository is deliberately designed to solve concrete architectural and workflow bottlenecks encountered when using standard agentic coding harnesses in long-running, autonomous engineering environments.
+### pi-ai (`sources/pi-ai`)
 
-### 1. The Core Forks
+A verified source snapshot of upstream pi v1.10.0, not a Git checkout:
+`SOURCE-PROVENANCE.json` records the upstream commit, the source digest and every
+file that differs from upstream. The three owner patches:
 
-#### `plugins/dsh-antigravity` (The Antigravity Engine Fork)
-The Antigravity fork is the most advanced component in this workshop, engineered to provide a significantly cleaner, more resilient, and forward-compatible path than upstream:
-- **Next-Gen Model Support:** Delivers first-class, native support for cutting-edge models including Claude 5.5 and Gemini 4 Argon, without requiring hacky adapter layers.
-- **Quota-Aware Backoff (`antigravity-quota-retry`):** DeepSeek and vendor APIs routinely hit token/tier rate limits. Antigravity tracks official quota reset timestamps directly and gracefully sleeps (up to 24 hours if needed) rather than crashing or terminating active tasks.
-- **In-TUI Usage Telemetry:** Direct native integration of quota and consumption telemetry right inside the terminal user interface, allowing real-time monitoring of token budgets and tier capacity.
+- **No implicit `reasoning: none` for Codex.** DSH's summarizer omits
+  `reasoningEffort`; upstream turns that absence into `reasoning: none`, which Codex
+  models reject. The fork sends no field, so the backend default applies; only an
+  explicit `off` maps to `none`.
+- **Replay-safe Codex WebSocket fallback.** A failed WebSocket attempt falls back to
+  SSE, or retries a missing continuation, only while no assistant output was
+  observed and no frame is still decoding, including a normal close (`1000`) after
+  metadata-only events.
+- **Provider-failure observer** (`subscribeProviderFailures`): typed failure facts
+  from ten instrumented APIs, which `codex-transient-close` hands to the resilience
+  controller.
 
-#### `sources/pi-ai` (The Pi AI Engine Fork)
-Upstream Pi 0.87.1 suffered from provider edge cases that broke autonomous sessions:
-- **Codex Parameter Hygiene:** Upstream automatically forced `reasoning: none` into OpenAI/Codex completions, which corrupted parameters on reasoning-capable models. The fork eliminates this implicit injection.
-- **Persistent Long-Session Resilience:** Long-running coding sessions exceeding 150k tokens previously suffered from fatal WebSocket dropouts. The fork hardens WebSocket lifecycles and enables smooth auto-compaction near 190k tokens without context corruption.
+The model catalog is taken verbatim from the published `pi-ai@1.10.0`. See
+[the pi-ai guide](tools/pi-ai-fork/README.md).
 
-#### `frontend/dsh-tui` (The Terminal User Interface Fork)
-Stock terminal interfaces treat agent edits as walls of raw text:
-- **Interactive Patch Cards:** Integrated natively with the `apply_patch` plugin to present interactive, side-by-side syntax-highlighted diff cards.
-- **Session Navigation & Favorites:** Adds `Ctrl+P` global session quick-switch with persistent favorites, letting you navigate dozens of background tasks without losing terminal state.
-- **Buffer-Level Grammar Correction:** Introduces `Ctrl+G` via `grammar-fix` to seamlessly rephrase, translate, or refine user prompts before transmission using lightweight local or cloud models.
+### TUI (`frontend/dsh-tui`)
 
----
+Upstream plus a short stack of atomic commits, each droppable once upstream absorbs
+it: background question ownership, `updateCheck: false`, Markdown and source-range
+helpers for scenes, an external `/plan` command for managed plans, managed-plan tool
+results as Markdown, `Ctrl+G` grammar correction through `grammar-fix`, and
+`sendUnknownCommands: false`. `FORK.md` in the checkout describes each one.
 
-### 2. Managed Plan Mode (`.plan/`) vs. Native Plan Mode
-Native autonomous plan modes often suffer from two extremes: they either run completely unreviewed in the background, or they trap the agent in rigid permission states that lock down necessary tooling.
-- **Versioned Project Artifacts:** Instead of an opaque hidden state, plans in `dsh-customs` are version-controlled Markdown artifacts stored in `.plan/` (`tasks/`, `backlog/`, `blocked/`, `closed/`).
-- **Cryptographic CAS & SQLite Registry:** Every plan change is guarded by an internal atomic SQLite database (`.plan/.state/store.sqlite`) with content hashes and revision matching (`expected_revision`), preventing race conditions across multi-agent sessions.
-- **Auditable Human Checkpoints:** Plans clearly separate staged proposals from executed results, maintaining an immutable history of project decisions and evidence.
+### Managed plans (`.plan/`) instead of native plan mode
 
----
+Native plan modes either run unreviewed or lock the agent into a permission state
+that blocks the tools it needs.
 
-### 3. Safe Filesystem & Resilience Suite
-Autonomous agents given unrestricted shell access tend to make catastrophic mistakes—such as using `rm -rf`, running runaway `grep` across gigabytes of binaries, or rewriting 1,000-line files to change a single comma:
-- **`trash` vs. `rm`:** Replaces destructive file deletion with recoverable, quarantine-safe moves to `/tmp/alex-dsh-trash-*`.
-- **`list` vs. `ls -R`:** Enforces bounded directory listing with hard depth and limit caps to prevent token exhaustion.
-- **`apply-patch` vs. `write`:** Adapts Codex's exact contextual diff parser to apply targeted patches with observed-version guards and recovery receipts.
-- **`llm-resilience` & `agent-self-heal`:** A unified exponential retry controller (ten exponential delays up to 60min) paired with a self-healing engine that recovers from server errors (500/503), rate limits (429), and bad requests without wasting context tokens on empty messages.
+- **Versioned project artifacts:** plans are Markdown files in `.plan/` (`tasks/`,
+  `backlog/`, `blocked/`, `para-o-dono/`, `closed/`), not hidden state.
+- **Compare-and-swap store:** every change goes through a SQLite registry
+  (`.plan/.state/store.sqlite`) with content hashes and `expected_revision`
+  matching, so concurrent sessions cannot overwrite each other.
+- **Auditable checkpoints:** staged proposals stay separate from approved and closed
+  work, with an immutable history of decisions and evidence.
 
----
+### Bash-first tools and recoverable removal
 
-### 4. Android Companion: Beyond a Terminal — A Private AI Assistant
-The `android/companion` app is designed not merely as a remote viewer, but as a **private, secure daily-driver chatbot** capable of replacing commercial apps like ChatGPT or Google Gemini:
-- **Zero-Trust Private Connection:** Connects over Tailscale or private HTTPS with cryptographic token handshakes, HTTP-only cookies, and local sandbox boundaries. No external cloud servers or third-party relays touch your sessions.
-- **True Multi-Source Deep Research:** When asked complex research questions from mobile (e.g. asking the agent to comprehensively research and catalog obscure retro gaming releases like Yu-Gi-Oh! across Reddit, X, and gaming communities), the companion triggers the `research` plugin.
-- **Local Materialized Evidence:** Rather than reading superficial search engine snippets, the research engine fetches and parses full forum threads, discards noise, and materializes raw evidence in `.dumps/research/`. The model can either query the raw evidence on demand or synthesize complete, fact-grounded dossiers directly to your phone.
+The dsh-tui `standard` preset is bash-first (2026-11-13). Frontier models trained on
+Claude Code read, list and search through the shell, so tools that duplicate it only
+cost prompt prefix and steer against training.
+
+- **`bash-tools` / `fs-tools`:** the stock tools through thin adapters. `bash` gains
+  the frontier shell practice in its description; one `read` covers text and images.
+  There are no glob/grep tools.
+- **`tool-result-clearing`:** old tool output leaves the prompt when the cache is cold
+  or under pressure, before any summary.
+- **`file-observation-coverage`:** an `edit` needs no prior read (its exact context is
+  the proof); a `write` still needs the whole file read at its current version.
+- **`trash` instead of `rm`:** recoverable moves to `/tmp/alex-dsh-trash-*`.
+
+### LLM resilience
+
+`llm-resilience` (controller6), `codex-transient-close` and `agent-self-heal` (owner7)
+form one recovery path with one scheduler. Transient failures have no retry count
+limit: the first ten waits grow from 7.03125 s to 60 min, then stay at 60 min. Terminal
+errors stay terminal, explicit finite caps are honored, and typed provider minima
+(Retry-After) are waited up to 24 h. Each failure chain gets one short
+`harness warning:` (a new one only when the error code changes). Native `llm-retry`
+must not run alongside it.
+`npm run resilience:doctor` checks the SDK bridge, bundles and profiles without
+writing anything.
+
+### Android Companion: a private assistant, not only a remote viewer
+
+- **Private connection:** Tailscale or private HTTPS with token handshakes, HTTP-only
+  cookies and workspace boundaries. No third-party relay sees the sessions.
+- **Research from the phone:** questions from mobile run the `research` plugin, which
+  reads full pages and threads (web, Hacker News, Reddit) instead of search snippets.
+- **Local evidence:** collected pages are stored in `.dumps/research/`; the model
+  answers from them or queries them again on demand.
 
 ---
 
@@ -64,270 +118,82 @@ The `android/companion` app is designed not merely as a remote viewer, but as a 
 
 | Location | Responsibility |
 | --- | --- |
-| **dsh-customs** | Plugins, versions/pins, patches, preparation/build tooling, and generated wiring |
-| **dotfiles** | Personal `.dsh` configurations, providers, preferences, shell launchers, and services |
-| **DSH installation** | CLI and dependency graph produced by the recipe |
-| **Private data** | Sessions, attachments, credentials, and OAuth; not included in manifest or bootstrap |
+| **dsh-customs** | Plugins, versions/pins, patches, build tooling, and generated wiring |
+| **dotfiles** | Personal `.dsh` configuration, providers, preferences, shell launchers, and services |
+| **DSH installation** | CLI and dependency graph produced by the recipe (`~/.local/share/dsh-cli`) |
+| **Private data** | Sessions, attachments, credentials, and OAuth; never in a manifest or install |
 
-TUI and Antigravity remain in separate forks with fixed URLs and commits. The recovered
-Pi is a verified snapshot versioned in `sources/pi-ai`, without an invented Git HEAD.
-Unpublished local changes do not appear in a remote clone.
-
-## Clean Installation in Docker
-
-[DOCKER-DSH.md](DOCKER-DSH.md) describes the current recipe, the isolated environment, and
-comparison boundaries. `install.sh --fresh` is Docker-only and refuses an existing
-installation; no host OAuth or history enters the image. The actual Docker build
-and offline basics passed; evidence and limits are documented in the link.
-
-`tools/clean-install/` uses current forks and persistence/Codex improvements.
-`tools/workshop/` remains a historical baseline, not the current host recipe.
+This directory holds two git repositories: this one and the TUI checkout at
+`frontend/dsh-tui`, which `.gitignore` hides. `npm run repos` reports both; see
+[AGENTS.md](AGENTS.md). Unpublished local changes do not appear in a remote clone.
 
 ## Host Installation (New Machine with Dotfiles)
 
-Path to install only `dsh-tui` and its plugins on a machine whose `~/.dsh` is already
-restored from dotfiles, without Companion, web, or systemd. This is the same pinned recipe
-as Docker (`tools/clean-install/host.mjs` composes stages exported by `install.mjs`), with
-Node ≥24 active (nvm works; the runtime executes on it), node-pty headers for that Node,
-and no profile seed. See [task 130](.plan/tasks/130-Instalar-dsh-tui-sem-companion-em-maquina-nova-e-portabilidade-de-home.md).
+Installs the runtime and `dsh-tui` on a machine whose `~/.dsh` is already restored from
+dotfiles, without Companion, web or systemd. It is the same pinned recipe as Docker
+(`host.mjs` composes stages exported by `install.mjs`), running on the active Node.
+See [task 130](.plan/tasks/130-Instalar-dsh-tui-sem-companion-em-maquina-nova-e-portabilidade-de-home.md).
 
 ```fish
-# Prerequisites: restored dotfiles, Node ≥24, git, g++/make/python3, network (npm/GitHub)
+# Prerequisites: restored dotfiles, Node ^24.22.3 or >=26.13.1 (nvm works) with its
+# headers, git, g++/make/python3, network (npm/GitHub)
 git clone https://github.com/al4xdev/dsh-customs.git ~/git/my/dsh-customs
 cd ~/git/my/dsh-customs
 node tools/clean-install/host.mjs --fresh
 dsh   # fish function from dotfiles → local-model-launch.mjs → --profile dsh-tui
 ```
 
-`--fresh` rejects an already existing runtime/build. Beyond the runtime in
-`~/.local/share/dsh-cli`, it creates only what dotfiles does not carry, and only where missing:
-dev checkouts `frontend/dsh-tui` (`custom`) and `plugins/dsh-antigravity` (`main`),
-symlinks `~/.dsh/profiles/{,dsh-tui/}node_modules` → runtime, and the launcher
-`tools/dsh-launcher/local-model-launch.mjs` copied to runtime. OAuth login is
-manual in the TUI; initial launch displays the welcome guide (`Esc` skips).
-The launcher also bounds automatic compaction for every local route: `headroomTokens`
-becomes a quarter of the message budget (capped at 16k), because the shipped 65k
-default makes a 128k model compact at ~32k. Presets mount their own isolated compaction
-service, so the policy is carried down the `alex-research-*.yml` include chain instead
-of a single known include id.
+`--fresh` refuses an existing runtime or build. Besides the runtime in
+`~/.local/share/dsh-cli`, it creates only what dotfiles does not carry, and only where
+missing: the `frontend/dsh-tui` checkout (branch `custom`), the
+`~/.dsh/profiles/{,dsh-tui/}node_modules` links to the runtime, and a copy of
+`tools/dsh-launcher/local-model-launch.mjs` in the runtime. It writes
+`host-install-receipt.json` there. OAuth login is manual in the TUI; the first launch
+shows the welcome guide (`Esc` skips). After installing, run the prompt audit
+(see [AGENTS.md](AGENTS.md)).
+
+The launcher adds the local NInfer server (`DSH_LOCAL_URL`) as the `strata-local`
+route and bounds automatic compaction for each local model: `headroomTokens` is 8000,
+or half of the room left after the output reservation when that is smaller, because
+the shipped 65k default makes a local model compact far below its window. Presets
+mount their own compaction service, so the policy is carried down the
+`alex-research-*.yml` include chain instead of a single known include id.
 
 **Portable profiles.** DSH anchors the loader `baseUrl` to the profile directory, and
-`name:`/`path:` starting with `./` or `../` resolve relative to it. Thus the
-`dsh-tui` profile uses relative paths (`../../../git/my/dsh-customs/plugins/...`) and works
-in any HOME with identical layout. `node tools/profile-portable.mjs --profile NAME
-[--from-home DIR] [--write]` converts a profile with absolute paths, providing structural
-proof of equivalence and cascading renames of `alex-research-<hash>.yml`.
-Only two profiles are live: `dsh-tui` and `companion` (the lab `web`, `headless` and `tui`
-profiles were retired on 2026-11-13). `companion` still contains `/home/alex` paths.
+`name:`/`path:` starting with `./` or `../` resolve relative to it. The `dsh-tui`
+profile therefore uses relative paths (`../../../git/my/dsh-customs/plugins/...`) and
+works under any HOME with the same layout. `node tools/profile-portable.mjs --profile NAME
+[--from-home DIR] [--write]` converts a profile with absolute paths, proves the
+structural equivalence and cascades renames of `alex-research-<hash>.yml`.
 
 **Machine-only configuration** (corporate providers, default model) goes into
 `~/.dsh/cordis.patch.yml`: a DSH layer applied after the profile and ignored by
-dotfiles, avoiding committing machine-specific data to Git or breaking another host.
+dotfiles, so machine-specific data never reaches Git or another host.
 
-## Documentation Map (README Directory)
+## Profiles
 
-| Path | Topic / Scope | Primary Target |
-| --- | --- | --- |
-| **[`README.md`](README.md)** | Root repository overview, installation recipes, environment configuration | All developers & visitors |
-| **[`plugins/README.md`](plugins/README.md)** | Comprehensive plugin catalog, coupling matrix, and activation model | Plugin users & extenders |
-| **[`plugins/browser/README.md`](plugins/browser/README.md)** | Hierarchical browser automation, Playwright integration, screenshots | Tool consumers |
-| **[`plugins/research/README.md`](plugins/research/README.md)** | Orchestrated search tool, evidence dumps, and multi-source connectors | Tool consumers |
-| **[`plugins/research/REDDIT.md`](plugins/research/REDDIT.md)** | Reddit OAuth read-only connector specifications | Integrators |
-| **[`plugins/peak-gate/README.md`](plugins/peak-gate/README.md)** | DeepSeek peak/off-peak hold, `npm run peak:plan` | Cost-conscious operators |
-| **[`plugins/session/README.md`](plugins/session/README.md)** | Session reader API, pagination, and multi-version JSONL discovery | Host / Companion engine |
-| **[`android/companion/README.md`](android/companion/README.md)** | Native Android Companion application (Architecture, UI, Security) | Mobile developers |
-| **[`android/companion/NOTIFICATIONS.md`](android/companion/NOTIFICATIONS.md)**| Android FCM push delivery and background notifications | Mobile / Cloud infra |
-| **[`frontend/mobile-companion/README.md`](frontend/mobile-companion/README.md)**| Mobile Companion web application and HTTP gateway | Web / Mobile gateway |
-| **[`tools/task10-profile/README.md`](tools/task10-profile/README.md)**| Historical isolated-profile recipe and profile provisioning | Workshop maintainers |
-| **[`tools/workshop/README.md`](tools/workshop/README.md)** | Historical workshop build recipe (Sources → Artifacts → Runtime) | Runtime packagers |
-| **[`tools/pi-ai-fork/README.md`](tools/pi-ai-fork/README.md)** | Vendored Pi AI engine build and packaging pipeline | Core engine maintainers |
-| **[`tools/installation-consolidation/README.md`](tools/installation-consolidation/README.md)**| Historical runtime links consolidation and audit notes | Host maintainers |
-| **[`DOCKER-DSH.md`](DOCKER-DSH.md)** | Clean Docker container build specification and execution boundaries | Container operators |
+Two profiles exist, both owned by dotfiles; propose profile changes to the owner
+instead of editing them.
 
-## Repository Map
+- **`dsh-tui`**: the terminal profile. Its `standard` preset is bash-first (see the
+  comments in `~/.dsh/profiles/dsh-tui/cordis.patch.yml`), the subagent row uses
+  `modelSelection` and `modelDiscovery`, and `fs-observation-policy` is re-enabled
+  because DSH 0.3 ships it disabled.
+- **`companion`**: the isolated backend for the Android app, generated by
+  `tools/session-companion/profile.mjs`. Default model
+  `deepseek-official/deepseek-flash` (`low` effort). Its instructions come from the
+  project `AGENTS.md` of the Companion workspace (`~/git/my/dsh-companion-workspace`).
+  The profile still names lab-only `/home/alex` paths.
 
-- `plugins/`: local plugins. `plugins/activation.json` is the single activation list.
-- `tools/workshop/manifest.json`: exact versions, sources/pins, and workshop strategies.
-- `tools/workshop/bootstrap.mjs`: effect-free doctor, planning, preparation, and explicit bootstrap.
-- `tools/task10-frontend/`: upstream TUI recipe + patch of committed local extensions.
-- `tools/pi-ai-fork/`: build/validation of pi-ai fix; legacy promotion tools are scoped to this machine, not universal installers.
-- `tools/activate.mjs`: generates only managed `alex-*` blocks in profiles.
-- `tools/clean-install/host.mjs`: host installation (above); `install.mjs` is for Docker.
-- `tools/profile-portable.mjs` + `tools/profile-paths.mjs`: paths relative to profile.
-- `tools/dsh-launcher/local-model-launch.mjs`: launcher invoked by `dsh.fish` in dotfiles.
-- `tools/prompt-audit/`: offline audit of text the harness sends to the model (below).
-- `frontend/dsh-tui/` and `plugins/dsh-antigravity/`: separate local checkouts, gitignored.
-- `.plan/`: task history. `.dumps/`: local evidence/fixtures, gitignored.
+## Clean Installation in Docker
 
-## New Machine: Safe Sequence
-
-Requirements for current recipe: Node **24+**, Git, npm, and frontend toolchain.
-Configurations must be restored via **dotfiles**, following its README.
-Do not copy sessions or credentials through this recipe.
-
-```fish
-git clone https://github.com/al4xdev/dsh-customs.git ~/git/my/dsh-customs
-cd ~/git/my/dsh-customs
-npm ci --ignore-scripts
-npm run workshop:doctor
-```
-
-The doctor validates the recipe and hashes; it does not start DSH, does not connect providers,
-does not read private configs, and does not install anything. `ready: true` signifies a
-**consistent recipe**, not a verified full build or interactive acceptance.
-
-Choose a **new** destination whose parent directory already exists. Do not target the
-active installation or `.dsh`. The recipe protects these paths and rejects overwrites:
-
-```fish
-set WORKSHOP "$HOME/.local/share/dsh-workshop-rc2"
-node tools/workshop/bootstrap.mjs --plan --destination "$WORKSHOP" --json
-# Only after reviewing the plan; consumes network and compiles sources:
-node tools/workshop/bootstrap.mjs --bootstrap --destination "$WORKSHOP" --allow-network --allow-build --json
-```
-
-`--prepare` only creates plan/manifest/seed in a missing destination, without running
-commands. It **does not install** and **cannot later be reused by --bootstrap**:
-both modes require distinct fresh targets. Do not wipe partial staging to
-hide failures; preserve its receipt and review/choose a fresh run.
-
-The result separates `runtime/`, `sources/`, `artifacts/`, and `receipt.json`. Artifacts
-used by an installation must remain in **durable storage**, not in `.dumps`.
-Here `.dumps` is strictly used for dry runs, never for fresh activation.
-
-**Profiles are not activated automatically.** Bootstrap prepares the CLI with the
-patched pi-ai and Antigravity package, plus the TUI artifact. Installing the TUI bundle
-into restored profiles, generating wiring, and adjusting dotfiles launchers are
-explicit subsequent steps. See [the workshop guide](tools/workshop/README.md).
-
-## Current Recipe and Limits
-
-| Component | Recipe |
-| --- | --- |
-| DSH | `@deepseek-ai/dsh@0.2.0-rc.2` |
-| TUI | Base `c2eee952…`, full patch equivalent to local fork `c4f04010…`, pnpm `11.21.0` |
-| pi-ai | Portable baseline `c043dedb…`, based on `0.87.1`, with implicit reasoning fix; does not follow HEAD |
-| Antigravity | Fork `7dcd2427…`, version `0.1.0-rc.5`, `lib` export already committed |
-
-The host on this machine already runs the separate promotion from task 26: source `f5a24c96…`
-and pi-ai artifact `206545bfd51e`. This does not automatically update workshop pins.
-
-Task 32 added per-provider `retryPolicies` to local TUI fork OAuth. The v0.19 fork
-rebuild (2026-11-09, `frontend/dsh-tui/FORK.md`) dropped them: provider retry
-policy now belongs to `alex-llm-resilience`, and `tools/resilience` migrates old
-`dsh-tui-auth.retryPolicies` entries. Historically, in this machine's profile, Codex uses normal mode, nine retries, and backoff from 5s
-up to 20min (last actual wait 18–20min with jitter; 41min15s nominal accumulated,
-excluding request durations). The official engine remains owner of budget and cancellation.
-Step 32 does not alter other providers; the Antigravity 36 extension described below
-configures its policy separately. That local extension is not in historical TUI/patch
-pins above; the checkout contains unpublished changes. Do not claim
-reproduction of current configuration solely from doctor/portable baseline. Candidate and
-validation/promotion receipts are distinct, without repackaging legacy artifacts.
-
-Task 112 unifies recovery introduced by 105 into
-[`alex-llm-resilience`](plugins/llm-resilience/README.md): a finite policy
-for any native/pi-ai provider, ten additional exponential retries from
-7.03125s up to 60min, no jitter by default; retry 9 = 30min and 10 = 60min.
-Total wait sums to ~1h59m53s, excluding request times. Self-heal is the sole
-owner of the primary budget: appends `harness warning:` with safe diagnostics
-and returns fresh preparation, without chaining another technical budget.
-The manifest declares controller, typed classifier, and self-heal across all five
-profiles, including Companion. Native retry and legacy fork must not compete;
-typed AGY reset extension shares the same budget and 60min ceiling; a server
-minimum above that ceiling suspends recovery instead of retrying prematurely.
-Compaction/titles share the same scheduler and diagnostic context, with safe
-replay and discarding of failed attempts. Consumed legacy credits and explicit
-limits remain preserved; completed local tools do not repeat.
-Controller 5 / self-heal 6 are the current immutable targets; task 124 fixes
-implicit schema defaults in controller 5 that disabled recovery. Owner 6 and protocols
-remain unchanged; controller 4 is historically preserved. Closed bundles prevent legacy ESM
-leaves in cache. SDK, profiles, and bundles have their own promotion/backup; SDK modules in
-already open processes stay cached until a fresh launch, without automatic restart.
-This does not alter historical pins above or prove live inference/health.
-
-Task 131 revokes two points from 112 ("no 11th attempt" and "one warning per failure").
-Controller 6 / self-heal 7 (contract 3, `llmRecoveryUnbounded`) have no count
-limit for transient error classes: the first ten waits follow the scale above
-and subsequent waits remain at 60min indefinitely; terminal errors remain terminal and
-`maxRetries: 0` / explicit finite limits are honored. Typed provider minimums
-(Retry-After, AGY quota reset) are waited up to the generic 24h ceiling. Each
-chain receives a single short warning without a counter (a new one only if code changes), and
-every refusal logs a fixed reason. Audits switch to payload v2 / policy 3
-(v1 remains readable); reverting to controller 5 / self-heal 6 afterwards is not a safe
-downgrade. `node tools/resilience/doctor.mjs` checks SDK bridge, bundles, and profiles
-without writing anything.
-
-Task 33 adds usage tracking to the local Antigravity fork: `/antigravity-usage`
-displays reported percentages by model, reset time, and unknown window;
-`/antigravity-usage --refresh` ignores the 60s cache. It is on-demand metadata
-without inference, polling, or retry/billing changes; host service
-`antiGravityUsage` applies a 10s deadline, response bounds, and credential
-invalidation. Local promotion uses compiled host/declarations bundle in an isolated
-candidate and durable backup; a fresh TUI process is recommended to load modules
-reproducibly, without automatic restart.
-This does not update the historical Antigravity pin / tarball above or certify web
-dashboard or zero-credit usage. Official client overage preferences are not
-automatically inherited by the fork.
-
-Tasks 36/42 add shared Claude/Gemini resilience to the local Antigravity fork:
-bounded SSE, sanitized typed failures, signature association by logical block,
-and request-local bridge to official engine.
-Antigravity policy for this profile is normal 9, 5s–20min with jitter 0.1; Search,
-catalog, accounts, and credits are not rotated. `enabledCreditTypes: []` is
-validated in client, without universal server billing guarantee.
-
-V4 passed 310 package tests and 26 native-loop cases, isolated host build,
-14 declarations, and public consumer; root contracts 76/76 + grammar config and public
-profile YAML wiring also passed. Real Claude test accepted five code responses
-and one follow-up with replay in the same session; four responses reached
-the 16k ceiling, thus not proving complete or executed code. Gemini was compared
-offline. The sequence stopped at the first real 429: `RATE_LIMIT`, hint 373203889ms
-(~4.32 days), exceeding the 20min cap, resulting in zero official retries — correct fail-fast.
-Missing final balance remains unknown, not 0%; window and positive recovery
-after reset were not verified. Counters 18/26/2 respected 32/40/4 and 45min active.
-The root cause of previous 400 remains unknown despite the demonstrated logical bug.
-
-The V4 promotion replaced only compiled `lib/index.js`, with durable backup,
-hash comparison, and rollback that refuses subsequent edits; four declarations,
-21 other outputs, and six TUI outputs were preserved. Nothing updates workshop
-pins or constitutes a new publication. See [fork documentation](plugins/dsh-antigravity/README.md#official-retry-policy-and-validated-local-rollout)
-and [local outcome](.dumps/antigravity-resilience-20261013/promotion-live-result-v4.md).
-Self-heal hot-mount was observed in an existing profile, but does not flush SDK caches;
-process age does not prove absence of all hooks. A new TUI/worker is recommended
-to prove loading; no automatic restart occurred. Task 43 fixed and
-published self-heal V2: max 3 per consecutive episode, renewed by healthy causal
-progress or authenticated human resumption, not by synthetic messages/reload.
-Source 96 and native 50+4 in source/bundle passed; three physical entry gates
-observed audit policyVersion 2 in a fresh dedicated process, without asserting
-upgrades for open TTYs. The new bundle contains all logic; following potential
-V2 activation, restoring V1 bytes is not a safe checkpoint downgrade. See
-[local outcome](.dumps/agent-self-heal-20261013-v2/promotion-result-v2.md).
-
-Task 50 fixed actual reopening of self-heal sessions: local dsh-cli SDK
-now recognizes mandatory event `agent/self-heal`, without loosening filter for
-other events. Plugin checks compatibility before activating and rejects unknown
-protocol replay. Profile points to `lib/index-v2-persistence.mjs`;
-109 tests (including disk/zstd and task 84) and 49 native-loop per source/bundle
-passed. Task 84 preserves 7376 events / 23 audits and original hashes; no session
-was rewritten. It is a hashed local bridge, not an npx/web update or upstream
-portability; requires a new process. See [contract and installation](plugins/agent-self-heal/README.md#required-persistence-protocol-local-bridge)
-and [evidence](.dumps/self-heal-persistence-20261013/result.md).
-
-**Portable baseline remains separate from validated local host build.** Standard
-Antigravity monorepo build expects upstream files absent from this clone; historical
-recipe bundles committed `lib` and applies a hashed patch to make optional a
-legacy peer used solely for types/client. Recent isolated host build uses cached tools
-and dependencies of this installation; it does not demonstrate universal bootstrap,
-web client integration, all LTS versions, or long-term stability.
-
-The catalog used by the new pi-ai build comes from isolated DSH seed, not the
-modified catalog of this machine. Personal providers/models must be explicitly
-configured. Initial npm install still resolves transitive dependencies;
-resulting lock and hashes are recorded, with no bit-for-bit guarantee across dates.
+[DOCKER-DSH.md](DOCKER-DSH.md) describes the isolated Docker recipe (`install.sh --fresh`,
+Docker-only; no host OAuth or history enters the image). It has **not been re-verified
+on DSH 0.3**; the host installation above is the verified path.
 
 ## Plugin Activation
 
-After installing the proper bundles and restoring profiles via dotfiles:
+After installing and restoring profiles via dotfiles:
 
 ```fish
 node tools/activate.mjs --check --profile dsh-tui
@@ -335,111 +201,126 @@ node tools/activate.mjs --check --profile dsh-tui
 node tools/activate.mjs --write --profile dsh-tui
 ```
 
-Generation resolves paths from current checkout and writes them **relative to
-the profile directory**. The repository overlay uses the same spelling, because `--patch`
-lines anchor in the profile that receives them, so it is identical on every machine with
-the standard layout. Generation preserves unmanaged block bytes, including
-per-machine comments/configs. It does not clone forks, build, install bundles, or
-automatically create missing profiles. The `yaml` dependency is local and pinned in
-this repository's lock; it does not depend on a legacy npx.
+Generation resolves paths from the current checkout and writes them **relative to the
+profile directory**. The repository overlay uses the same spelling, because `--patch`
+rows anchor in the profile that receives them, so it is identical on every machine with
+the standard layout. Generation preserves the bytes outside the managed block, including
+per-machine comments and config. It does not clone forks, build, install bundles, or
+create missing profiles. The `yaml` dependency is pinned in this repository's lock.
 
 Options: `--profile NAME` (repeatable), `--root DIR`, `--json`, `--check`, `--write`.
-Without `--profile`, sync can also update repository overlay.
-Invalid manifests, missing modules, and multiple separated managed blocks
-are reported; no attempt is made to guess configuration. Lines within
-`# BEGIN/END alex-research activation` belong to `research-activation` and do
-not count as a run or render here; an isolated `- insert:` containing only `alex-*`
-lines (the format appended by the resilience migrator) is folded into the managed block.
-
-## Consolidation State of this Machine
-
-Canonical locations: sources/recipes in this repo; CLI at
-`~/.local/share/dsh-cli`; configurations in dotfiles/`.dsh`; existing backups
-in `~/.local/share/dsh-customs-backups`. External frontend / Android / companion
-prototype is not part of the workshop installation.
-
-In the 2026-10-13 maintenance window, **web was migrated from npx to the canonical CLI**,
-without altering flags/configs. Two legacy dry-run builds were removed from workspace
-and 597 disposable fixture directories were moved to `/tmp`. Pi source was
-consolidated in `sources/pi-ai/`: verified snapshot, not Git checkout
-(remote unavailable), with `SOURCE-PROVENANCE.json`; see [the Pi guide](tools/pi-ai-fork/README.md).
-
-The owner executed the cut in a separate terminal: **404 canonical links retained and
-205 obsolete links removed**. The old npx installation, two scratch Pi runtimes,
-and empty directory `dsh-tui-cli` were moved to `/tmp` after confirming zero
-consumers/operational references across audited locations. Reopened TUI resolves
-adapter from canonical. `status.mjs` verifies current status without depending
-on retired roots; cut execution script remains historical and must not be repeated.
-See [the post-cleanup inventory](LOCAIS-DSH.md) for preserved locations,
-sizes, and cleanup boundaries. Sources, data, backups, and required compiler
-were not mistaken for disposable trash.
-The manifest already declares self-heal bundle with persistence, without rewriting
-live profile. Workshop pins remain historical baseline, not full reproduction
-of updated host. No global cache cleanup or automatic deletion occurs during bootstrap.
+Without `--profile`, a sync can also update the repository overlay. Invalid manifests,
+missing modules and multiple separated managed blocks are reported; nothing is guessed.
+Lines within `# BEGIN/END alex-research activation` belong to `research-activation` and
+are not part of the managed run; an isolated `- insert:` containing only `alex-*` lines
+(the format the resilience migrator appends) is folded into the managed block.
 
 ## Native Browser
 
-`plugins/browser` implements a single hierarchical tool `browser`, with stable public
-Playwright 1.64.0 and private SDK2 worker. Sessions/Pages belong to the Agent;
-screenshots, mobile, video, and trace use dedicated artifacts, without arbitrary LLM
-code execution or product dependencies. See [contract and setup](plugins/browser/README.md).
-Activation remains controlled by manifest and profile smoke gates;
-module presence or a passing doctor does not prove live rollout.
+`plugins/browser` implements a single hierarchical tool `browser`, with public
+Playwright 1.64.0 and a private SDK worker. Sessions and pages belong to the Agent;
+screenshots, mobile, video and trace use dedicated artifacts, without arbitrary LLM code
+execution. See [contract and setup](plugins/browser/README.md). Module presence or a
+passing doctor does not prove a live rollout.
 
 ## Prompt Audit
 
-After updating DSH, forks, plugins, presets, or profiles, or reinstalling runtime,
-run `npm run prompt:audit`. It composes offline (no network, credentials, or model
-calls) the initial request of a fresh session for `dsh-tui` and `companion` profiles,
-fails if harness text contains a prohibited phrase ("playful" status line contract,
-"powered by DeepSeek Harness" identity, preset personas, AGENTS wrapper as "guidance"),
-and diffs harness text against `tools/prompt-audit/baseline/<profile>.txt`.
-AGENTS/CLAUDE files and personal skills enter only as placeholders. Boot uses a copy
-of the profile under `/tmp`, never the live profile: rewriting live `cordis.yml` reloads
-lab Companion. Handling of failures and who approves `--update` is in [AGENTS.md](AGENTS.md).
+After updating DSH, the TUI fork, plugins, presets or profiles, or reinstalling the
+runtime, run `npm run prompt:audit`. It composes offline (no network, credentials or
+model calls) the first request of a fresh session, fails if the harness text contains a
+denylisted phrase ("playful" status line, "powered by DeepSeek Harness" identity,
+preset personas, the AGENTS wrapper as "guidance"), and diffs the harness text against
+`tools/prompt-audit/baseline/<profile>.txt`. `audit.mjs` audits `dsh-tui` when no
+`--profile` is given. `capture.mjs` passes its overlays as files (DSH 0.3
+`overlayPaths`) and boots a copy of the profile under `/tmp`, never the live profile:
+rewriting a live `cordis.yml` reloads the lab Companion. AGENTS/CLAUDE files and owner
+skills enter only as placeholders. Handling failures and approving `--update` is in
+[AGENTS.md](AGENTS.md).
 
 ## Environment Configuration
 
-A template file [`.env.example`](.env.example) is available with all configurable variables:
+The template [`.env.example`](.env.example) lists the configurable variables:
 
 | Variable | Default / Fallback | Description | Scope |
 | --- | --- | --- | --- |
 | `DSH_HOME` | `~/.dsh` | Base directory for DSH profiles and runtime configs | Core |
-| `XDG_DATA_HOME` | `~/.local/share` | Data root for DSH CLI install and runtime packages | Core |
+| `XDG_DATA_HOME` | `~/.local/share` | Data root for the DSH CLI install and runtime packages | Core |
 | `XDG_CACHE_HOME` | `~/.cache` | Cache directory (Playwright browsers, models) | Core |
 | `DSH_COMPANION_ORIGIN` | `https://dsh.tail37b3d7.ts.net:8443` | Public HTTPS origin for Companion and mobile pairing | Companion / Network |
-| `DSH_COMPANION_HOST` | `dsh.tail37b3d7.ts.net:8443` | Expected `Host:` header authority for web runtime | Companion / Network |
-| `DSH_COMPANION_CLI` | `$XDG_DATA_HOME/dsh-cli/lib/bin.js` | Custom binary path for DSH Companion service | Companion |
-| `DSH_LOCAL_URL` | `http://127.0.0.1:8080/v1` | Base URL for local OpenAI-compatible inference server | Local LLM |
-| `DSH_LOCAL_MODEL` | *(First advertised model)* | Pinned local model ID if multiple are returned | Local LLM |
-| `DSH_DEFAULT_PROVIDER` | `openai-codex` | Default LLM provider route | Local LLM |
-| `DSH_DEFAULT_MODEL` | `gpt-6-sol` | Default model selected in launcher | Local LLM |
-| `DSH_DEFAULT_EFFORT` | `low` | Default reasoning effort for model | Local LLM |
-| `CONTEXT7_API_KEY` | *(None)* | Bearer token for Context7 library queries in `research` | Plugin: `research` |
-| `KIOSKTUNES_PROJECT` | `~/git/my/kiosktunes-mcp` | Path to the KioskTunes audio/music server project | Plugin: `music` |
-| `SIMP_MCP_UV` | `uv` | Path to uv executable for music environment | Plugin: `music` |
-| `LLAMACPP_BASE_URL` | `http://127.0.0.1:8080` | llama.cpp backend endpoint for grammar correction | Plugin: `grammar-fix` |
-| `GRAMMAR_GPT_MODEL` | `openai-codex/gpt-6-sol` | GPT model used for grammar fixes | Plugin: `grammar-fix` |
-| `GRAMMAR_GEMINI_MODEL` | `google-antigravity/gemini-4-hydrogen-low` | Gemini model used for grammar fixes | Plugin: `grammar-fix` |
+| `DSH_COMPANION_HOST` | `dsh.tail37b3d7.ts.net:8443` | Expected `Host:` header authority | Companion / Network |
+| `DSH_COMPANION_CLI` | `$XDG_DATA_HOME/dsh-cli/node_modules/@deepseek-ai/dsh/lib/bin.js` | DSH CLI used to provision the Companion profile | Companion |
+| `DSH_LOCAL_URL` | `http://127.0.0.1:8080/v1` | Local OpenAI-compatible server for the `strata-local` route | Launcher |
+| `DSH_LOCAL_MODEL` | *(the single advertised model)* | Local model ID; required when the server advertises several | Launcher |
+| `DSH_DEFAULT_MODEL` | *(unset: the profile decides)* | Pins the default model for one launch | Launcher |
+| `DSH_DEFAULT_PROVIDER` | `openai-codex` | Provider for `DSH_DEFAULT_MODEL` | Launcher |
+| `DSH_DEFAULT_EFFORT` | `low` | Reasoning effort for `DSH_DEFAULT_MODEL` | Launcher |
+| `CONTEXT7_API_KEY` | *(none)* | Bearer token for Context7 library queries in `research` | Plugin: `research` |
+| `KIOSKTUNES_PROJECT` | `~/git/my/kiosktunes-mcp` | Path to the KioskTunes music project (`SIMP_MCP_PROJECT` also accepted) | Plugin: `music` |
+| `SIMP_MCP_UV` | `uv` | Path to the uv executable for the music environment | Plugin: `music` |
+| `GRAMMAR_GPT_MODEL` | `openai-codex/gpt-6-sol` | GPT route for the live grammar check | Plugin: `grammar-fix` |
+| `GRAMMAR_LOCAL_MODEL` | *(single advertised model)* | Local route for the live grammar check | Plugin: `grammar-fix` |
+| `LLAMACPP_BASE_URL` | `http://127.0.0.1:8080` | Local server queried by the live grammar check | Plugin: `grammar-fix` |
 | `DSH_PEAK_GATE` | *(unset)* | `off` bypasses the DeepSeek peak-hour hold for that process | Plugin: `peak-gate` |
+
+## Documentation Map
+
+| Path | Topic |
+| --- | --- |
+| [`AGENTS.md`](AGENTS.md) | Repositories in this directory, prompt-audit rules |
+| [`plugins/README.md`](plugins/README.md) | Plugin catalog, coupling matrix, activation model |
+| [`plugins/browser/README.md`](plugins/browser/README.md) | Browser automation, Playwright, screenshots |
+| [`plugins/research/README.md`](plugins/research/README.md) | Research tool, evidence dumps, connectors |
+| [`plugins/research/REDDIT.md`](plugins/research/REDDIT.md) | Reddit read-only OAuth connector |
+| [`plugins/peak-gate/README.md`](plugins/peak-gate/README.md) | DeepSeek peak/off-peak hold, `npm run peak:plan` |
+| [`plugins/session/README.md`](plugins/session/README.md) | Session reader API and JSONL discovery |
+| [`android/companion/README.md`](android/companion/README.md) | Android Companion architecture, UI and security |
+| [`android/companion/NOTIFICATIONS.md`](android/companion/NOTIFICATIONS.md) | Android FCM push and background notifications |
+| [`frontend/mobile-companion/README.md`](frontend/mobile-companion/README.md) | Mobile web frontend and the 3082 HTTP proxy |
+| [`tools/companion-android/README.md`](tools/companion-android/README.md) | Android build, test, install and login scripts |
+| [`tools/pi-ai-fork/README.md`](tools/pi-ai-fork/README.md) | pi-ai snapshot, patches and build |
+| [`tools/task10-profile/README.md`](tools/task10-profile/README.md) | Base patch for the Docker profile seed, managed-plans UI checks |
+| [`tools/anthropic-proxy/README.md`](tools/anthropic-proxy/README.md) | Capture of the exact Claude Code API request |
+| [`DOCKER-DSH.md`](DOCKER-DSH.md) | Clean Docker install recipe and its status |
+
+## Repository Map
+
+- `plugins/`: local plugins. `plugins/activation.json` is the single activation list.
+- `tools/activate.mjs`: generates only the managed `alex-*` blocks in profiles.
+- `tools/clean-install/`: the install recipe. `host.mjs` for a host with dotfiles,
+  `install.mjs` for Docker; `forks-manifest.json` pins the TUI, `checkouts.mjs` lists
+  the dev checkouts, `pi.mjs` builds pi-ai.
+- `tools/repos.mjs`: status and fast-forward for the repositories in this directory.
+- `tools/resilience/`: recovery bundle builds, profile migration and `doctor.mjs`.
+- `tools/session-companion/`: Companion profile generator, provisioning and pairing link.
+- `tools/profile-portable.mjs` + `tools/profile-paths.mjs`: paths relative to the profile.
+- `tools/dsh-launcher/local-model-launch.mjs`: launcher invoked by `dsh.fish` in dotfiles.
+- `tools/prompt-audit/`: offline audit of the text the harness sends to the model.
+- `tools/pi-ai-fork/`: pi-ai patch recipes and their checks.
+- `sources/pi-ai/`: vendored pi-ai source snapshot.
+- `docker/`: the clean-install image and the Android build/emulator images.
+- `android/companion/`: Android app; `frontend/mobile-companion/`: web frontend and proxy.
+- `frontend/dsh-tui/`: TUI fork checkout, gitignored.
+- `.plan/`: task history. `.dumps/`: local evidence and fixtures, gitignored.
 
 ## Validation
 
 ```fish
+npm run test:clean-install
 npm run test:prompt-audit
 npm run test:launcher
+npm run test:portable
+npm run test:resilience
+npm run resilience:doctor
+npm run test:lts:contracts
 npm run test:peak-gate
 npm run peak:plan
-npm run test:workshop
-npm run test:lts:contracts
 npm run test:project-mcp
 npm run test:managed-plans
+npm run test:session
 npm run browser:doctor
 npm run test:browser
 npm run test:browser:live
 ```
 
-Workshop tests use isolated fixtures and controlled commands; they do not replace
-a real build or manual profile testing. Documentation in `tools/task10-profile/`
-records historical provisioning/promotion and constraints, not a promise of
-universal installation or permission to alter active runtime.
+Tests use isolated fixtures and controlled commands; they do not replace a real build or
+an interactive check of the profile.

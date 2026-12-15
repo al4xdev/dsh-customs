@@ -26,7 +26,7 @@ safe boundary. Preserve model defaults, credentials, transport, ports and other 
 Default ledger is `~/.dsh/session-create` and root is the dedicated workspace;
 constructors do no filesystem writes. All fixtures override them into `.dumps/tasks`.
 
-SDK contract: installed `@deepseek-ai/*` **0.2.0-rc.2**, public declarations/exports only.
+SDK contract: installed `@deepseek-ai/*` **0.3.0-rc.1**, public declarations/exports only.
 No SQL, internal registry fields, synthetic native header rewriting or TUI opening.
 `selectModel`, `selectDefaultModel`, `initializeDefaultModel` and `saveSelection`
 are deliberately absent: native `selectModel` also persists a global default.

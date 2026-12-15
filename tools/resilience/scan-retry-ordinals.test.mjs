@@ -19,16 +19,20 @@ globalThis.fetch = () => { throw new Error('Network forbidden in scanner fixture
  * previous pair (controller5/owner6) the chain continues into step 2 with the
  * chain-wide retryId/ordinal; with the current sources it restarts per step. */
 async function runScenario(pair, sessionId) {
-  const [{ Context }, llm, { default: Sessions }, { default: Projections }, { default: Agents }, { default: SystemPrompt }, { default: Tools, defineTool }, { default: Loop }] =
-    await Promise.all(['cordis', 'dsh-llm', 'dsh-session', 'dsh-session-projection', 'dsh-agent', 'dsh-system-prompt', 'dsh-tools', 'dsh-agent-loop'].map(host));
+  // DSH 0.3: the store left dsh-session for dsh-session-store, Sessions are built through
+  // ctx.sessionData (in memory: no persistence backend), projections inject sessionData, and
+  // tools dispatch through a root registry (a module plugin).
+  const [{ Context }, llm, { default: Sessions }, { default: SessionData }, { default: Projections }, { default: Agents }, { default: SystemPrompt }, { default: Tools, defineTool }, nativeRegistry, { default: Loop }] =
+    await Promise.all(['cordis', 'dsh-llm', 'dsh-session-store', 'dsh-session-data-persisted', 'dsh-session-projection', 'dsh-agent', 'dsh-system-prompt', 'dsh-tools', 'dsh-tool-registry-native', 'dsh-agent-loop'].map(host));
   const [controllerModule, ownerModule, capability] = pair === 'previous'
     ? [await import('../../plugins/llm-resilience/lib/index-v5-unified.mjs'), await import('../../plugins/agent-self-heal/lib/index-v6-unified.mjs'), 'llmRecoveryHistory']
     : [await import('../../plugins/llm-resilience/index.mjs'), await import('../../plugins/agent-self-heal/index.mjs'), 'llmRecoveryUnbounded'];
   const ctx = new Context(), script = ['fail', 'toolErr', 'fail', 'text'];
   let calls = 0;
   const clock = { random: () => .5, setTimeout(callback) { queueMicrotask(callback); return {}; }, clearTimeout() {} };
-  for (const plugin of [llm.default, Sessions, Projections, Agents, SystemPrompt, Tools]) await ctx.plugin(plugin);
-  await ctx.plugin(Loop, { agents: [], maxParallelToolCalls: 1 });
+  for (const plugin of [llm.default, Sessions, SessionData, Projections, Agents, SystemPrompt, Tools, nativeRegistry]) await ctx.plugin(plugin);
+  // 0.3 agent-loop rejects any `agents` key; Agents come only from ctx.agents.create.
+  await ctx.plugin(Loop, { maxParallelToolCalls: 1 });
   ctx.llm.registerAdapter(['scanner-route'], new class extends llm.LlmAdapter {
     providerRetryPolicy() { return undefined; }
     listModels() { return [{ id: 'm', name: 'offline', contextWindow: 100000, maxTokens: 1000, input: ['text'], output: ['text'] }]; }
@@ -54,16 +58,22 @@ async function runScenario(pair, sessionId) {
   return { ctx, agent };
 }
 
-async function writeSession({ ctx, agent }, root, compression) {
-  const { default: Jsonl } = await host('dsh-session-persistence-jsonl');
-  const backend = new Jsonl(ctx, { root, compression });
-  const writer = await backend.create(agent.session.header);
-  const events = agent.session.snapshotEvents();
-  // Several appends -> several zstd frames, exercising the per-frame decoder.
-  const third = Math.ceil(events.length / 3);
-  for (let i = 0; i < events.length; i += third) { await writer.append(events.slice(i, i + third)); await writer.flush(); }
-  await writer.close();
-  return { backend, path: backend.locate(agent.session.header).path };
+async function writeSession({ agent }, root, compression) {
+  // DSH 0.3: the JSONL backend is a named class beside the module plugin. It is built on its own
+  // root Context: constructing it provides `sessionPersistence`, which must not reach the
+  // scenario's in-memory Session data service.
+  const [{ Context }, { JsonlSessionPersistence: Jsonl }] = await Promise.all([host('cordis'), host('dsh-session-persistence-jsonl')]);
+  const exportCtx = new Context();
+  try {
+    const backend = new Jsonl(exportCtx, { root, compression });
+    const writer = await backend.create(agent.session.header);
+    const events = agent.session.snapshotEvents();
+    // Several appends -> several zstd frames, exercising the per-frame decoder.
+    const third = Math.ceil(events.length / 3);
+    for (let i = 0; i < events.length; i += third) { await writer.append(events.slice(i, i + third)); await writer.flush(); }
+    await writer.close();
+    return { path: backend.locate(agent.session.header).path };
+  } finally { await exportCtx.fiber.dispose(); }
 }
 
 async function sdkReopens(backend, id) {
@@ -96,7 +106,7 @@ test('flags exactly the owner6 cross-step ordinal reuse the SDK refuses, reading
   const zstd = await readFile(written['current-zstd'].path);
   assert(zstdFrames(zstd).frames.length >= 3, 'fixture must span several zstd frames');
   // Ground truth: the SDK reader itself.
-  const { ctx, backend } = await (async () => { const { Context } = await host('cordis'); const { default: Jsonl } = await host('dsh-session-persistence-jsonl'); const c = new Context(); return { ctx: c, backend: new Jsonl(c, { root: join(root, 'zstd'), compression: 'zstd' }) }; })();
+  const { ctx, backend } = await (async () => { const { Context } = await host('cordis'); const { JsonlSessionPersistence: Jsonl } = await host('dsh-session-persistence-jsonl'); const c = new Context(); return { ctx: c, backend: new Jsonl(c, { root: join(root, 'zstd'), compression: 'zstd' }) }; })();
   try {
     assert.match(await sdkReopens(backend, written['previous-zstd'].id), /skips its policy attempt sequence/);
     assert.equal(await sdkReopens(backend, written['current-zstd'].id), 'ok');

@@ -16,7 +16,9 @@ const require = createRequire(anchor);
 const load = name => import(require.resolve(`@deepseek-ai/${name}`));
 const ROOT_CONFIG = '# dsh profile root — an empty entry list. The tree is composed as patches:\n# each bundle in package.json\'s dsh.profile.bundles, then cordis.patch.yml, then any\n# --patch overlays. Edit cordis.patch.yml, not this file.\n[]\n';
 
-test('public profile cold resume preserves same log/cwd/model/policies with a real isolated worker', { timeout: 120000 }, async () => {
+// Boots a synthetic profile on the stock dsh-base 0.3 rows, the way a running dsh boots one: tool-web and
+// the Agent Teams rows (`agent-team`, `tool-agent-team`, Team mode off per Session) stay mounted.
+async function bootSyntheticProfile() {
   const oldHome = process.env.DSH_HOME;
   await fs.mkdir('.dumps/session-tests', { recursive: true });
   const home = await fs.mkdtemp(path.resolve('.dumps/session-tests/resume-'));
@@ -35,17 +37,39 @@ test('public profile cold resume preserves same log/cwd/model/policies with a re
   process.env.DSH_HOME = home;
   const boot = await load('dsh-app-boot');
   const profile = boot.loadProfileDirectory('resume-test', dir, anchor);
-  const origin = { name: 'synthetic-resume', dir, patchPath: path.join(dir, 'cordis.patch.yml'), installAnchor: anchor, cwd: home, home, startedBundles: ['@deepseek-ai/dsh-base'], overlays: [] };
-  let app, bridge, handle;
-  const id = `synthetic-cold-${randomUUID()}`;
+  // DSH 0.3 ProfileContext lists --patch overlays as files (`overlayPaths`, dsh-app-boot/src/profile-context.ts).
+  const origin = { name: 'synthetic-resume', dir, patchPath: path.join(dir, 'cordis.patch.yml'), installAnchor: anchor, cwd: home, home, startedBundles: ['@deepseek-ai/dsh-base'], overlayPaths: [], telemetryDisabledEnv: undefined };
+  const restore = () => { if (oldHome === undefined) delete process.env.DSH_HOME; else process.env.DSH_HOME = oldHome; };
   try {
     const resolution = await boot.createRuntimeResolution({ installAnchor: anchor, profile, home });
-    app = await boot.boot('resume-test', path.join(dir, 'cordis.yml'), boot.readProfilePatches('resume-test', origin, profile), async ctx => { ctx.provide('profileContext', origin); await ctx.plugin(boot.PluginPackages, { resolution }); });
-    handle = await app.agents.create({ sessionId: id, meta: { cwd: home }, agentOptions: { provider, model, ...(real ? { reasoningEffort: 'low' } : {}), maxTokens: 256 } });
+    const app = await boot.boot('resume-test', path.join(dir, 'cordis.yml'), boot.readProfilePatches('resume-test', origin, profile), async ctx => { ctx.provide('profileContext', origin); await ctx.plugin(boot.PluginPackages, { resolution }); });
+    return { app, home, resumeRoot, provider, model, real, restore };
+  } catch (error) { restore(); throw error; }
+}
+async function createAnswered(fixture, id) {
+  const { app, home, provider, model, real } = fixture;
+  const handle = await app.agents.create({ sessionId: id, meta: { cwd: home }, agentOptions: { provider, model, ...(real ? { reasoningEffort: 'low' } : {}), maxTokens: 256 } });
+  handle.agent.send({ id: randomUUID(), role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: 'Responda apenas COLD_INITIAL_OK. Não use ferramentas nem acesse arquivos.' }] }, 'next-turn', true);
+  await handle.agent.whenIdle();
+  await app.sessions.flush(handle.agent.session);
+  return handle;
+}
+
+test('public profile cold resume preserves same log/cwd/model/policies with a real isolated worker', { timeout: 120000 }, async () => {
+  const fixture = await bootSyntheticProfile();
+  const { app, home, resumeRoot, provider, model, real } = fixture;
+  let bridge, handle;
+  const id = `synthetic-cold-${randomUUID()}`;
+  try {
+    handle = await createAnswered(fixture, id);
     bridge = await startBridge(app, { root: resumeRoot });
-    handle.agent.send({ id: randomUUID(), role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: 'Responda apenas COLD_INITIAL_OK. Não use ferramentas nem acesse arquivos.' }] }, 'next-turn', true);
-    await handle.agent.whenIdle();
-    await app.sessions.flush(handle.agent.session);
+    // Stock rows the worker must reproduce: Team mounted but off, and web_fetch published only after
+    // tool-web's agent/created readiness check, which the checkpoint (a published Agent) includes.
+    const active = [...app.loader.entries()].filter(entry => !entry.disabled).map(entry => entry.options?.name);
+    for (const name of ['@deepseek-ai/dsh-agent-team', '@deepseek-ai/dsh-tool-agent-team', '@deepseek-ai/dsh-tool-web']) assert.ok(active.includes(name), name);
+    assert.equal(app.agentTeams.isEnabled(handle.agent), false);
+    const { scopeOf } = await load('dsh-scope');
+    assert.ok(app.tools.getAll(scopeOf(handle.agent.ctx)).some(tool => tool.name === 'web_fetch'));
     // ask/recap through the real bridge, LLM runtime and session APIs: the live
     // agent's own route answers, and its log does not grow.
     if (!real) {
@@ -92,7 +116,40 @@ test('public profile cold resume preserves same log/cwd/model/policies with a re
     const duplicate = await executeResume(prepared, { requestId: randomUUID() });
     assert.equal(duplicate.ok, false); assert.equal(duplicate.error.code, 'resume_deduplicated');
   } finally {
-    await bridge?.close(); await handle?.dispose(); await waitForResumeWorkers(); await app?.fiber.dispose();
-    if (oldHome === undefined) delete process.env.DSH_HOME; else process.env.DSH_HOME = oldHome;
+    await bridge?.close(); await handle?.dispose(); await waitForResumeWorkers(); await app.fiber.dispose();
+    fixture.restore();
+  }
+});
+
+test('cold resume refuses a session while its Agent Teams mode is on and admits it once turned off', { timeout: 120000 }, async () => {
+  const fixture = await bootSyntheticProfile();
+  const { app, resumeRoot } = fixture;
+  let bridge, handle;
+  const id = `synthetic-team-${randomUUID()}`;
+  try {
+    handle = await createAnswered(fixture, id);
+    // Turned on through the 0.3 Team API (the TUI/Web "Use Agent Teams" toggle) before the bridge
+    // starts, so its own startup capture sees it too: no checkpoint is minted.
+    await app.agentTeams.setEnabled(handle.agent, true);
+    bridge = await startBridge(app, { root: resumeRoot });
+    const refused = await bridge.captureProvenance(handle.agent);
+    assert.equal(refused.ok, false); assert.match(refused.reason, /Agent Teams is on/);
+    // Off again: the log keeps both selections, and the Session resumes with the Team rows mounted.
+    await app.agentTeams.setEnabled(handle.agent, false);
+    const capture = await bridge.captureProvenance(handle.agent);
+    assert.equal(capture.ok, true, capture.reason);
+    await bridge.close(); bridge = undefined;
+    await handle.dispose(); handle = undefined;
+    const prepared = await preflightResume(app, { sessionId: id, text: 'Responda apenas COLD_RESUME_OK. Não use ferramentas nem acesse arquivos.', root: resumeRoot });
+    assert.equal(prepared.ok, true, prepared.reason);
+    const result = await executeResume(prepared, { requestId: randomUUID() });
+    assert.equal(result.ok, true, JSON.stringify(result));
+    assert.equal((await waitForResumeWorkers())[0]?.code, 0);
+    const snapshot = await persistedSnapshot(app, id);
+    assert.deepEqual(snapshot.events.filter(event => event.type === 'team/mode').map(event => event.data.enabled), [true, false]);
+    assert.ok(snapshot.events.some(event => event.type === 'assistant/message' && JSON.stringify(event.data).includes('COLD_RESUME_OK')));
+  } finally {
+    await bridge?.close(); await handle?.dispose(); await waitForResumeWorkers(); await app.fiber.dispose();
+    fixture.restore();
   }
 });

@@ -32,8 +32,6 @@
     "research:check": "node tools/research-activation.mjs --check",
     "research:activate": "node tools/research-activation.mjs --write",
     "test:managed-plans": "node --test plugins/managed-plans/*.test.mjs && node tools/task10-profile/refinements-check.mjs",
-    "workshop:doctor": "node tools/workshop/bootstrap.mjs --doctor",
-    "test:workshop": "node --test tools/workshop/*.test.mjs",
     "test:session": "node --test plugins/session/*test.mjs plugins/companion-api/*test.mjs tools/session-companion/*test.mjs",
     "test:companion-transport": "node --test plugins/companion-transport/*test.mjs tools/session-companion/profile.test.mjs",
     "host:install": "node tools/clean-install/host.mjs --fresh",
@@ -44,7 +42,6 @@
     "resilience:doctor": "node tools/resilience/doctor.mjs",
     "prompt:audit": "node tools/prompt-audit/audit.mjs --profile dsh-tui --profile companion",
     "proxy:anthropic": "node tools/anthropic-proxy/proxy.mjs",
-    "proxy:antigravity": "node tools/antigravity-proxy/proxy.mjs",
     "test:prompt-audit": "node --test --test-timeout=300000 tools/prompt-audit/audit.test.mjs"
   },
   "dependencies": {

@@ -5,7 +5,7 @@ Current contract for public tool `session` (Plan 125). Does not require SQLite o
 ## Discovery
 
 - `list` uses POSIX file metadata from the configured public root of `session-persistence-jsonl`. Selects highest physical generation per directory and sorts by descending `mtime`.
-- Headers are read with bounded prefixes, including zstd compressed files. `origin:subagent` or `delegationDepth>0` exclude subagents prior to slot counting; `agentPreset:companion` excludes Companion. Depth 0 admits root/continuation even with `parentSession`.
+- Headers are read with bounded prefixes, including zstd compressed files. `origin:subagent` or `delegationDepth>0` exclude subagents prior to slot counting, and `origin:side` (DSH 0.3 side conversations) is excluded the same way; `origin:rewind` stays a main session; `agentPreset:companion` excludes Companion. Depth 0 admits root/continuation even with `parentSession`.
 - Insufficient metadata yields `unknown`, never invented root sessions. `skipped` reports exclusions. Future versions do not silently fall back to older generations.
 - Default 10 root sessions, `limit` up to 100. Proven empty sessions, lacking title and messages, do not occupy slots. A partially readable file is not declared empty.
 - Only selected entries are read for title and preview. Title is latest observed `session/title`, including renames with origin `user`. Titles are not unique identifiers; actions use ID.

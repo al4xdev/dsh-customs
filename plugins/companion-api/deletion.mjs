@@ -4,6 +4,7 @@ import { homedir } from 'node:os';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { parseDetailRequest, companionMetadata, refusal } from './contracts.mjs';
 import { resolveHost } from '../common.mjs';
+import { jsonlPersistenceRoot } from '../session/contracts.mjs';
 const { RemoteError } = await import(resolveHost('@deepseek-ai/dsh-typert-protocol'));
 const { SessionAlreadyOwnedError } = await import(resolveHost('@deepseek-ai/dsh-session-persistence'));
 
@@ -52,8 +53,10 @@ export function createDeletion(persistence, { trashRoot = join(homedir(), '.dsh/
   return sanitized(async function deleteChat(raw, signal, markMutation) {
     const { id, createdAt } = request(raw);
     signal?.throwIfAborted();
-    if (persistence?.name !== 'session-persistence-jsonl' || typeof persistence.resolveCurrentLog !== 'function' ||
-        typeof persistence.acquireWriteLease !== 'function' || typeof persistence.config?.root !== 'string') throw fail('unsupported');
+    // 0.3 names every backend `sessionPersistence` (dsh-session-persistence SessionPersistence); the JSONL
+    // backend is recognized by its own surface, and only it has physical session directories to archive.
+    if (jsonlPersistenceRoot(persistence) === undefined || typeof persistence.resolveCurrentLog !== 'function' ||
+        typeof persistence.acquireWriteLease !== 'function') throw fail('unsupported');
     const snapshot = await persistence.stat(id, { signal });
     if (!companionMetadata(snapshot) || snapshot.header.id !== id || snapshot.header.createdAt !== createdAt) throw refusal('foreign-session');
     if (persistence.hasPendingSession?.(id)) throw fail('busy');

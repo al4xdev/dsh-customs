@@ -1,7 +1,7 @@
 import * as fs from 'node:fs/promises';
 import path from 'node:path';
 import { readKey, privateStat, validId, GRANT_TTL } from './bridge-security.mjs';
-import { readPrivateJson, verifyPayload, hashValue, profileFingerprint, rootComposition, persistedSnapshot, executionProof, runtimeModules } from './provenance.mjs';
+import { readPrivateJson, verifyPayload, hashValue, profileFingerprint, rootComposition, persistedSnapshot, executionProof, runtimeModules, inboxPending } from './provenance.mjs';
 import { assertSnapshot } from './resume-preflight.mjs';
 
 export const name = 'session-companion-resume-worker';
@@ -30,14 +30,22 @@ export async function runResumeWorker(ctx, config, notify = message => process.s
     const { plan } = grant, checkpoint = plan.checkpoint;
     if (hashValue({ checkpoint, current: checkpoint.configFingerprint, text: plan.text }) !== plan.fingerprint) throw new Error('Approved preparation fingerprint mismatch');
     if (ctx.profileContext?.name !== checkpoint.origin.name || ctx.profileContext.dir !== checkpoint.origin.dir || ctx.profileContext.home !== checkpoint.origin.home || ctx.profileContext.installAnchor !== checkpoint.origin.installAnchor || process.cwd() !== checkpoint.cwd) throw new Error('Worker did not boot the original profile/cwd');
-    if (hashValue(ctx.profileContext.overlays) !== grant.overlayHash) throw new Error('Worker overlay differs from the approved limited overlay');
+    // DSH 0.3 ProfileContext carries the --patch files (`overlayPaths`), re-read on every
+    // composition, instead of parsed overlays: the only one must be this grant's private overlay
+    // file, and its parsed content (dsh-app-boot loadOverlayPatches, the launcher's own parser) the
+    // approved one.
+    const overlayPath = path.join(path.dirname(config.requestPath), `${grant.requestId}.patch.json`);
+    const overlayPaths = ctx.profileContext.overlayPaths;
+    if (!Array.isArray(overlayPaths) || overlayPaths.length !== 1 || overlayPaths[0] !== overlayPath) throw new Error('Worker overlay differs from the approved limited overlay');
+    await privateStat(overlayPath, 'file', 0o600);
+    const { agents, boot } = await runtimeModules(checkpoint.origin.installAnchor);
+    if (hashValue(boot.loadOverlayPatches('dsh', overlayPath)) !== grant.overlayHash) throw new Error('Worker overlay differs from the approved limited overlay');
     if ((await profileFingerprint(checkpoint.origin)).fingerprint !== checkpoint.configFingerprint) throw new Error('Current profile changed after confirmation');
     const composition = rootComposition(ctx);
     if (composition.hash !== checkpoint.rootComposition.hash) throw new Error('Headless overlay changed model-facing host composition');
     if (ctx.agents.list().length) throw new Error('Worker boot created an unapproved agent');
     const before = await persistedSnapshot(ctx, plan.sessionId);
     assertSnapshot(checkpoint, before);
-    const { agents } = await runtimeModules(checkpoint.origin.installAnchor);
     if (checkpoint.execution.preset !== null) {
       const resolved = await ctx.agentPresets?.resolve(checkpoint.execution.preset);
       if (!resolved || resolved.id !== checkpoint.execution.preset || resolved.broken || hashValue((await ctx.agentPresets.readDocument(resolved.id)).content) !== checkpoint.execution.presetHash) throw new Error('Recorded preset unavailable or changed');
@@ -52,17 +60,28 @@ export async function runResumeWorker(ctx, config, notify = message => process.s
       // that send, leaving the original preset, prompt and policies intact.
       startupFences.push(agentCtx.on('agent/request', () => { startupViolation = true; throw new Error('Unapproved startup model request'); }));
       startupFences.push(agentCtx.tools.guard(() => { startupViolation = true; return 'Unapproved startup tool execution'; }));
-      agents.installModelSelection(agentCtx, { current: checkpoint.execution.model, assembled: undefined });
+      // 0.3 installModelSelection(agentCtx) only adds the model-switch notice; the route is agentOptions above.
+      agents.installModelSelection(agentCtx);
       if (checkpoint.execution.preset !== null) await ctx.agentPresets.mount(agentCtx, checkpoint.execution.preset);
       const locked = await persistedSnapshot(ctx, plan.sessionId);
       assertSnapshot(checkpoint, locked, { allowResumeSeed: true });
-      const proof = await executionProof(ctx, agent, locked);
-      if (hashValue(proof) !== hashValue(checkpoint.execution)) throw new Error('Locked catalog, model or policy proof differs from checkpoint');
       if ((await profileFingerprint(checkpoint.origin)).fingerprint !== checkpoint.configFingerprint || rootComposition(ctx).hash !== checkpoint.rootComposition.hash) throw new Error('Profile or current module hashes changed during worker setup');
     } });
     const agent = handle.agent;
-    const pending = ctx.sessionProjections.stateOf(agent.session, 'inbox');
-    if (startupViolation || agent.status !== 'idle' || !pending || Object.values(pending).some(value => Array.isArray(value) && value.length)) throw new Error('Publication created unapproved execution or pending inbox');
+    // The execution proof compares the published Agent, as the checkpoint did. In 0.3 setup runs
+    // before publication, and part of the catalog only appears in the serial `agent/created`
+    // listeners that resume awaits afterwards: tool-web adds web_fetch/web_search once the
+    // route's readiness check answers (dsh-tool-web readiness.ts), and tool-agent-team syncs its
+    // tools there. The startup fences are still installed, and maintenance holds any turn
+    // until the proof ends; any difference or unreadable owner refuses before the send.
+    await agent.runMaintenance(async signal => {
+      await ctx.sessions.flush(agent.session);
+      const published = await persistedSnapshot(ctx, plan.sessionId, signal);
+      assertSnapshot(checkpoint, published, { allowResumeSeed: true });
+      const proof = await executionProof(ctx, agent, published);
+      if (hashValue(proof) !== hashValue(checkpoint.execution)) throw new Error('Published catalog, model or policy proof differs from checkpoint');
+    });
+    if (startupViolation || agent.status !== 'idle' || inboxPending(agent.session)) throw new Error('Publication created unapproved execution or pending inbox');
     const goals = agent.ctx.get('goals') ?? ctx.get('goals');
     if (typeof goals?.get !== 'function') throw new Error('Goal activation owner unavailable');
     const goal = goals.get(agent);

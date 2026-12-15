@@ -1,11 +1,12 @@
 #!/usr/bin/env node
 // Status and fast-forward for the git repositories inside this one.
 //
-// frontend/dsh-tui and plugins/dsh-antigravity are independent clones that this
-// repo's .gitignore hides. They are not submodules: their pins live in
-// tools/clean-install/forks-manifest.json, which the installer builds from. Since
-// `git status` here never mentions them, "pull everything" kept being read as every
-// repository under ~/git/my. This is the single command for exactly these.
+// frontend/dsh-tui is an independent clone that this repo's .gitignore hides. It
+// is not a submodule: its pin lives in tools/clean-install/forks-manifest.json,
+// which the installer builds from. Since `git status` here never mentions it,
+// "pull everything" kept being read as every repository under ~/git/my. This is
+// the single command for exactly this repo and the checkouts in
+// tools/clean-install/checkouts.mjs.
 //
 // Usage:
 //   node tools/repos.mjs              # fetch, then report each repo

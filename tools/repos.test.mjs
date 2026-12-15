@@ -36,36 +36,29 @@ function layout() {
   const base = mkdtempSync(join(tmpdir(), 'repos-test-'));
   const root = remote(base, 'customs', 'master');
   const tui = remote(base, 'tui', 'custom');
-  const agy = remote(base, 'agy', 'main');
   const dir = join(base, 'checkout');
   git(base, 'clone', '-q', '--branch', 'master', root.bare, dir);
   git(base, 'clone', '-q', '--branch', 'custom', tui.bare, join(dir, 'frontend/dsh-tui'));
-  git(base, 'clone', '-q', '--branch', 'main', agy.bare, join(dir, 'plugins/dsh-antigravity'));
   mkdirSync(join(dir, 'tools/clean-install'), { recursive: true });
-  writeFileSync(join(dir, 'tools/clean-install/forks-manifest.json'), JSON.stringify({ components: [
-    { id: 'tui', commit: tui.first }, { id: 'antigravity', commit: agy.first },
-  ] }));
-  return { dir, root, tui, agy };
+  writeFileSync(join(dir, 'tools/clean-install/forks-manifest.json'), JSON.stringify({ components: [{ id: 'tui', commit: tui.first }] }));
+  return { dir, root, tui };
 }
 const byPath = (reports, path) => reports.find(report => report.path === path);
 
-test('reports all three repositories and where each fork stands against its pin', () => {
+test('reports both repositories and where the fork stands against its pin', () => {
   const l = layout();
   commit(l.tui.seed, 'b.txt', 'tui 2'); git(l.tui.seed, 'push', '-q', 'origin', 'custom');
   const reports = run({ root: l.dir });
-  assert.deepEqual(reports.map(report => report.path), ['.', 'frontend/dsh-tui', 'plugins/dsh-antigravity']);
+  assert.deepEqual(reports.map(report => report.path), ['.', 'frontend/dsh-tui']);
   const tui = byPath(reports, 'frontend/dsh-tui');
   assert.equal(tui.behind, 1);
   assert.equal(tui.pin, 'at pin');
   assert.equal(tui.pulled, undefined, 'status alone never moves a branch');
 });
 
-test('--pull fast-forwards a clean repo that is only behind, and refuses a diverged or dirty one', () => {
+test('--pull fast-forwards a clean repo that is only behind, and refuses a dirty one', () => {
   const l = layout();
   commit(l.tui.seed, 'b.txt', 'tui 2'); git(l.tui.seed, 'push', '-q', 'origin', 'custom');
-  commit(l.agy.seed, 'b.txt', 'agy remote'); git(l.agy.seed, 'push', '-q', 'origin', 'main');
-  const agyDir = join(l.dir, 'plugins/dsh-antigravity');
-  const local = commit(agyDir, 'c.txt', 'agy local');
   commit(l.root.seed, 'b.txt', 'customs 2'); git(l.root.seed, 'push', '-q', 'origin', 'master');
   writeFileSync(join(l.dir, 'untracked.txt'), 'dirt');
 
@@ -74,23 +67,37 @@ test('--pull fast-forwards a clean repo that is only behind, and refuses a diver
   assert.equal(tui.pulled, 1);
   assert.equal(tui.behind, 0);
   assert.match(tui.pin, /\+ 1$/);
-  const agy = byPath(reports, 'plugins/dsh-antigravity');
-  assert.match(agy.refused, /diverged/);
-  assert.equal(git(agyDir, 'rev-parse', 'HEAD'), local, 'a diverged repo is left exactly as it was');
   const root = byPath(reports, '.');
   assert.match(root.refused, /uncommitted/);
   assert.equal(readFileSync(join(l.dir, 'untracked.txt'), 'utf8'), 'dirt');
 });
 
-test('a fork that left its pin behind is reported, and a missing checkout is named', () => {
+test('--pull refuses a diverged repo and leaves it exactly as it was', () => {
+  const l = layout();
+  commit(l.tui.seed, 'b.txt', 'tui remote'); git(l.tui.seed, 'push', '-q', 'origin', 'custom');
+  const tuiDir = join(l.dir, 'frontend/dsh-tui');
+  const local = commit(tuiDir, 'c.txt', 'tui local');
+
+  const reports = run({ root: l.dir, pull: true });
+  const tui = byPath(reports, 'frontend/dsh-tui');
+  assert.match(tui.refused, /diverged/);
+  assert.equal(git(tuiDir, 'rev-parse', 'HEAD'), local, 'a diverged repo is left exactly as it was');
+});
+
+test('a fork that left its pin behind is reported', () => {
   const l = layout();
   const tuiDir = join(l.dir, 'frontend/dsh-tui');
   git(tuiDir, 'checkout', '-q', '--orphan', 'other');
   commit(tuiDir, 'z.txt', 'unrelated');
-  spawnSync('mv', [join(l.dir, 'plugins/dsh-antigravity'), join(l.dir, 'moved')]);
   const reports = run({ root: l.dir, fetch: false });
   const tui = byPath(reports, 'frontend/dsh-tui');
   assert.match(tui.pin, /^NOT descended from pin/);
   assert(tui.notes.includes('expected branch custom'));
-  assert.equal(byPath(reports, 'plugins/dsh-antigravity').missing, true);
+});
+
+test('a missing checkout is named', () => {
+  const l = layout();
+  spawnSync('mv', [join(l.dir, 'frontend/dsh-tui'), join(l.dir, 'moved')]);
+  const reports = run({ root: l.dir, fetch: false });
+  assert.equal(byPath(reports, 'frontend/dsh-tui').missing, true);
 });

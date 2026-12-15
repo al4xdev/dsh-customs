@@ -4,19 +4,15 @@ import { mkdtemp, mkdir } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { resolveHost } from '../common.mjs';
 import { createTitleHints } from './title-hints.mjs';
-const [{ Context }, sessions, persistence, query] = await Promise.all([
-  import(resolveHost('@deepseek-ai/cordis')), import(resolveHost('@deepseek-ai/dsh-session')),
-  import(resolveHost('@deepseek-ai/dsh-session-persistence-jsonl')), import(resolveHost('@deepseek-ai/dsh-session-query')),
-]);
+import { mountJsonlSessions, session as sessions } from './sdk-fixture.mjs';
+const { Context } = await import(resolveHost('@deepseek-ai/cordis'));
 
 async function host(t) {
   const scratch = resolve(import.meta.dirname, '../../.dumps/tasks');
   await mkdir(scratch, { recursive: true });
   const root = await mkdtemp(resolve(scratch, 'title-hints-sdk-'));
   const ctx = new Context(); t.after(() => ctx.fiber.dispose());
-  await ctx.plugin(sessions.default);
-  await ctx.plugin(persistence.default, { root, compression: 'none' });
-  await ctx.plugin(query.default);
+  await mountJsonlSessions(ctx, { root, compression: 'none' });
   return ctx;
 }
 

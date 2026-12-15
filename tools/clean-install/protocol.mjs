@@ -5,8 +5,8 @@ import { join, resolve } from 'node:path';
 
 const hash = bytes => createHash('sha256').update(bytes).digest('hex');
 export const protocolTargets = Object.freeze([
-  { path: 'lib/index.js', before: '87ea85e2fb5318bf1f826db9a1c88c1b26d3ea328027a7f32b211880c4d62b9d', anchor: '\t"agent/inbox/spliced",', addition: '\n\t"agent/self-heal",' },
-  { path: 'lib/types/known-event-types.js', before: '8f38e6fc9439bb4e47f2bd3aa21c86d5141ef9679f41181c9d9a48765c67d3be', anchor: "    'agent/inbox/spliced',", addition: "\n    'agent/self-heal'," },
+  { path: 'lib/index.js', before: 'ccaca187d20608386bd1d1d0e6b6dbff0b34d78350d99f53abd126e551cc43f1', anchor: '\t"agent/inbox/spliced",', addition: '\n\t"agent/self-heal",' },
+  { path: 'lib/types/known-event-types.js', before: 'a76402e1b67c2366879c80576e136af83612f674c9010bc383d889035ad21368', anchor: "    'agent/inbox/spliced',", addition: "\n    'agent/self-heal'," },
 ]);
 
 export function patchProtocol(bytes, target) {
