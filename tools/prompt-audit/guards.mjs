@@ -1,8 +1,8 @@
 // Process-wide fences for the offline capture child (capture.mjs). Installed before
 // any SDK module loads, so every plugin of the booted profile runs behind them:
 // - network: outbound TCP/TLS connects, fetch, WebSocket and EventSource fail;
-//   TCP listeners are rebound to an ephemeral 127.0.0.1 port (Companion's fixed
-//   3081 may be taken on the lab, and nothing must be reachable from outside);
+//   TCP listeners are rebound to an ephemeral 127.0.0.1 port (a fixed port may be
+//   taken, and nothing must be reachable from outside);
 // - writes: any fs mutation that resolves (through symlinks) into a protected root
 //   (the real DSH_HOME, ~/.dsh-tui) throws EROFS and is recorded;
 // - every write outside the temporary root and every spawned command is recorded

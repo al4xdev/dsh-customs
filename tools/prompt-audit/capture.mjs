@@ -6,8 +6,7 @@
 //
 // Never boots the real profile directory. dsh rewrites a profile's root cordis.yml on
 // every boot (and `--dump-config`), even when identical; profiles with
-// `patchReload: live` (Companion) and running TUIs hot-reload on that write, and the
-// lab Companion then latches a stale service state until restarted. The profile is a
+// `patchReload: live` and running TUIs hot-reload on that write. The profile is a
 // copy inside the sandbox DSH_HOME (sandbox.mjs); the check below refuses to start
 // if that ever resolves into the real DSH_HOME.
 //
@@ -34,14 +33,11 @@ export const AUDIT_PROVIDER = 'prompt-audit';
 export const AUDIT_MODEL = 'prompt-audit-model';
 const IDLE_TIMEOUT_MS = 60_000;
 
-// Host rows that are side channels, never model-facing text: LLM titles, telemetry
-// export, Companion's push, private link and OAuth adapter (built from the TUI fork,
-// absent on hosts without that build), and the dsh-tui session bridge. A patch naming
-// an absent id is only a Loader warning, so one list serves every profile. hmr and
-// plugin-manager stay mounted: they have no side effect here, and the `cordis` preset
+// Host rows that are side channels, never model-facing text: LLM titles and telemetry
+// export. A patch naming an absent id is only a Loader warning, so one list serves every
+// profile. hmr and plugin-manager stay mounted: they have no side effect here, and the `cordis` preset
 // reports itself broken without plugin-manager.
-export const SURFACE_ROWS = ['session-title-llm', 'session-telemetry-otel', 'companion-oauth', 'companion-native-host',
-  'companion-private-link', 'alex-session-bridge'];
+export const SURFACE_ROWS = ['session-title-llm', 'session-telemetry-otel'];
 
 const requireHost = createRequire(args.anchor);
 const load = name => import(pathToFileURL(requireHost.resolve(`@deepseek-ai/${name}`)).href);

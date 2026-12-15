@@ -400,7 +400,7 @@ function syncFile(path, label, entries, options, YAML, manifest, migrate) {
 
   // Equivalent YAML is already current: the Cordis Loader's own write-back reformats
   // rows (e.g. `config: {}`), and rewriting a live profile only to restyle it would
-  // trigger a hot reload (the Companion host then latches stale).
+  // trigger a hot reload in running TUIs.
   if (exists && next !== src && sameYaml(YAML, src, next)) next = src;
   result.changed = next !== src;
   if (result.changed && options.write) pendingWrites.push({ path, next, result });

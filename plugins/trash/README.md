@@ -15,7 +15,7 @@ when a later one fails.
 
 - Recover only when the original path is free; never overwrite a recreated
   original. Inspect the returned status and manifest before manual recovery.
-  There is no companion restore tool or automatic rollback.
+  There is no restore tool or automatic rollback.
 - `/tmp` is tmpfs on this machine: RAM-backed and lost on reboot or cleanup.
   Recovery is temporary, **not a backup**.
 - Across filesystems, trash copies and verifies before removing the source.

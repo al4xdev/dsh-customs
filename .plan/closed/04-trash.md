@@ -20,7 +20,7 @@ Add a machine-local `trash` tool that moves files or directories into a recovera
 
 - Provide enough information to restore an entry safely: recovery path, original absolute path, and status.
 - Never overwrite a newly created file at the original location during recovery.
-- Decide whether a companion restore operation is useful during implementation; do not expand the initial tool without need.
+- Decide whether a restore operation is useful during implementation; do not expand the initial tool without need.
 
 ## Integration
 

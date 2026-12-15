@@ -41,7 +41,7 @@ function fixture(t) {
   const originals = new Map();
   for (const name of PROFILES) {
     const dir = join(profilesDir, name);
-    const bundles = ['base', ...(['web', 'dsh-tui', 'companion'].includes(name) ? ['surface'] : []), ...(['web', 'companion'].includes(name) ? ['@deepseek-ai/dsh-web-app'] : [])];
+    const bundles = ['base', ...(['web', 'dsh-tui'].includes(name) ? ['surface'] : []), ...(['web'].includes(name) ? ['@deepseek-ai/dsh-web-app'] : [])];
     put(join(dir, 'package.json'), { dsh: { profile: { bundles } } });
     put(join(dir, 'cordis.yml'), '# empty\n[]\n');
     let text = '# owner comment + two separate alex runs\n- insert:\n    - id: alex-first\n      name: /keep/first.mjs\n      config:\n        expr: !!js process.cwd()\n- id: unrelated\n  config: { drift: owner }\n- insert:\n    - id: alex-second\n      name: /keep/second.mjs\n';
@@ -50,7 +50,6 @@ function fixture(t) {
       yput(local, [web, { id: 'scoped', name: 'cordis:group', group: true, isolate: { custom: true }, config: [{ id: 'custom', name: 'other' }] }]);
       text += YAML.stringify([{ insert: [{ ...preset('standard'), config: { id: 'standard', order: 99, plugins: [{ id: 'standard-managed-plugins', name: INCLUDE, config: { path: local } }] } }] }]);
     }
-    if (name === 'companion') text += YAML.stringify([...['standard', 'minimal', 'ptc', 'cordis'].map(id => ({ id: `preset-${id}`, disabled: true })), { insert: [{ id: 'preset-companion', name: PRESET, config: { id: 'companion', plugins: [{ id: 'private', name: '/keep/private.mjs' }] } }] }]);
     originals.set(name, text); put(join(dir, 'cordis.patch.yml'), text);
   }
   const options = { root, profilesDir, YAML, resolvePackage: (_profile, name) => join(packageDirs[name], 'package.json') };
@@ -82,9 +81,6 @@ test('the profile plan is read-only, selective, expression-safe, and preserves s
     assert.equal(resolve(join(f.profilesDir, name), added[0].name), join(f.root, 'plugins/research/index.mjs'));
     assert.equal(patches.filter(p => p.id === 'web').length, 0);
   }
-  const companion = plan.changes.find(c => c.path === join(f.profilesDir, 'companion/cordis.patch.yml'));
-  assert.equal(parse(companion.after).filter(p => p.id?.startsWith('preset-')).length, 4);
-  assert.equal(parse(companion.after).filter(p => p.id === 'tool-web').length, 0);
   assert.ok(plan.changes.some(c => c.after.includes('!!js')));
   assert.ok(plan.changes.some(c => c.after.includes('isolate:')));
 });

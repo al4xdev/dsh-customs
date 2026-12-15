@@ -20,9 +20,9 @@ Edit only `~/.dsh/profiles/dsh-tui/cordis.patch.yml`, row id `dsh-tui-subagent-m
         model: deepseek-flash
 ```
 
-A config patch replaces the whole block. Read the row before editing and keep `enabled` plus every route you are not changing. Do not edit `cordis.yml`. Do not run `dsh --profile … --dump-config` or any live profile dump: that rewrites `cordis.yml` and reloads running profiles, including Companion.
+A config patch replaces the whole block. Read the row before editing and keep `enabled` plus every route you are not changing. Do not edit `cordis.yml`. Do not run `dsh --profile … --dump-config` or any live profile dump: that rewrites `cordis.yml` and reloads running profiles.
 
-`frontend/dsh-tui/cordis.patch.yml` only mounts the settings service. It is not the allowlist. Companion, headless, and web do not have this row; do not copy it there unless that profile already mounts the service and the owner asked.
+`frontend/dsh-tui/cordis.patch.yml` only mounts the settings service. It is not the allowlist. Headless and web do not have this row; do not copy it there unless that profile already mounts the service and the owner asked.
 
 ## How a session compiles the list
 

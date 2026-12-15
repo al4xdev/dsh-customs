@@ -78,7 +78,7 @@ Compatibility: keep legacy action/version/state readable. Delays may have additi
 
 ## Integration and safe promotion
 
-Record in shared recipes/manifest and prove composition across all maintained compatible profiles, including dsh-tui and headless/Companion derivations where they use canonical host. Global means all providers in LLM service of each loaded host, not silently altering old/incompatible npx processes. Validate compatibility before activating in another host.
+Record in shared recipes/manifest and prove composition across all maintained compatible profiles, including dsh-tui and headless derivations where they use canonical host. Global means all providers in LLM service of each loaded host, not silently altering old/incompatible npx processes. Validate compatibility before activating in another host.
 
 Remove known duplication of baselines per provider without deleting model/OAuth configuration or exceptions. Promotion must not indiscriminately sync drift from foreign plugins. Preserve existing concurrent changes in repo/frontend/manifest.
 

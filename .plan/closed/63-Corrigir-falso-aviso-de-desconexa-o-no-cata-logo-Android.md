@@ -1,5 +1,0 @@
-# Connection Warning in Native Catalog
-
-Owner-authorized screenshot shows Conversations list with "Connected" status alongside a "Connection interrupted" warning. Code inspection confirms: pressing Back closes the stream by design and sets connected=false/selectedId=null, but retains previous status; UI displays the warning whenever authenticated&&!connected without checking whether a chat is selected. The catalog uses RPC and does not require a websocket.
-
-Fix only presentation and status: warning requires a selected chat and interrupted chat connection; navigating back / updating list uses catalog state rather than inherited "Connected". Preserve real connected and Send guards, noRetry, ledger/generation, approvals, and cookies. Add JVM/Compose fixtures without personal data, run app unit/lint/build. Do not tap Reconnect in a real chat, send turns, restart PC/DSH, or modify backend/TTL. Do not install a new APK without separate authorization, especially with pending turns/uncertain delivery.

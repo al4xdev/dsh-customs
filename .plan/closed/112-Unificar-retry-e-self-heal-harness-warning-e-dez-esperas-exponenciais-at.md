@@ -25,7 +25,7 @@ Nominal schedule without jitter: 7031.25; 14062.5; 28125; 56250; 112500; 225000;
 ## Delivery and activation
 Create immutable compiled artifacts with new names for controller and self-heal (e.g. contextual controller v2 and self-heal v4), manifests, and hashes. Preserve old v2/v3 bundles byte-for-byte. New names avoid reliance on invalidating ESM cache in running processes; already loaded SDK namespace remains with documented limitation. Do not modify pi-ai SDK published in task 105 unless new demonstrated and reviewed need arises.
 
-Update single policy source, schemas/types, activation/bootstrap, pure profile migrator, builder, clean-install recipe, and documentation. After testing and hash review, prepare candidates and backups of web/headless/tui/dsh-tui/companion profiles. Publish one file per operation with CAS/hash/mode and receipt, without full-sync of unrelated plugins. `cordis.yml` is derived cache per previous native qualification; observe, do not manually restore/rewrite. Do not execute native --dump-config in real DSH_HOME.
+Update single policy source, schemas/types, activation/bootstrap, pure profile migrator, builder, clean-install recipe, and documentation. After testing and hash review, prepare candidates and backups of web/headless/tui/dsh-tui profiles. Publish one file per operation with CAS/hash/mode and receipt, without full-sync of unrelated plugins. `cordis.yml` is derived cache per previous native qualification; observe, do not manually restore/rewrite. Do not execute native --dump-config in real DSH_HOME.
 
 ## Mandatory checks
 - Ten correct delays with simulated clock, 9 = 30min / 10 = 60min; no 11; correct accumulated duration.

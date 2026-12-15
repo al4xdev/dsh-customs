@@ -6,7 +6,7 @@ import { homedir, tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
-import { YAML } from './session-companion/profile.mjs';
+import YAML from 'yaml';
 import { RESILIENCE_PROFILES, RESILIENCE_MODULES } from './resilience/profile.mjs';
 
 const script = fileURLToPath(new URL('./activate.mjs', import.meta.url));
@@ -22,7 +22,7 @@ function fixture({ profiles = ['dsh-tui'], global = true, extras = [], source = 
   const dir = mkdtempSync(join(tmpdir(), 'resilience-activate-'));
   const root = join(dir, 'repo'), home = join(dir, '.dsh');
   const plugins = [...(global ? [{ id: 'alex-llm-resilience', module: RESILIENCE_MODULES['alex-llm-resilience'], config: globalConfig, profiles: RESILIENCE_PROFILES, overlay: false }] : []), ...extras];
-  write(join(root, 'plugins/activation.json'), JSON.stringify({ managedIdPrefix: 'alex-', profiles, isolatedProfiles: ['companion'], plugins }));
+  write(join(root, 'plugins/activation.json'), JSON.stringify({ managedIdPrefix: 'alex-', profiles, isolatedProfiles: [], plugins }));
   for (const module of [...plugins.map(plugin => plugin.module), ...Object.values(RESILIENCE_MODULES)].filter(module => !missing.includes(module))) {
     write(join(root, 'plugins', module), 'throw new Error("activation must never import configured plugin modules");\n');
   }
@@ -139,12 +139,12 @@ test('generic overlay synchronization never applies root resilience migration or
 for (const [name, invalid] of [
   ['custom always policy', () => '- id: dsh-tui-auth\n  config: { retryPolicies: { custom: { mode: always } } }\n'],
 ]) test(`${name} refuses every selected write before any file changes`, () => {
-  const f = fixture({ profiles: ['dsh-tui', 'companion'], source: (root, profile) => profile === 'dsh-tui' ? '[]\n' : protection + invalid(root) });
-  const before = Object.fromEntries(['dsh-tui', 'companion'].map(profile => [profile, f.text(profile)]));
+  const f = fixture({ source: root => protection + invalid(root) });
+  const before = f.text('dsh-tui');
   const result = f.run(['--write']);
   assert.equal(result.status, 3);
-  assert(result.report.reports.find(row => row.label === 'companion').error);
-  for (const profile of ['dsh-tui', 'companion']) assert.equal(f.text(profile), before[profile]);
+  assert(result.report.reports.find(row => row.label === 'dsh-tui').error);
+  assert.equal(f.text('dsh-tui'), before);
   assert(result.report.reports.every(row => !row.written));
 });
 
@@ -178,10 +178,10 @@ test('contradicting native and central opt-downs are refused before normal sync 
 });
 
 test('missing immutable compiled recovery artifacts prevent every activation write', () => {
-  const f = fixture({ profiles: ['dsh-tui', 'companion'], missing: [RESILIENCE_MODULES['alex-agent-self-heal']] });
+  const f = fixture({ missing: [RESILIENCE_MODULES['alex-agent-self-heal']] });
   const before = f.text('dsh-tui');
   assert.equal(f.run(['--write']).status, 3);
-  assert.equal(f.text('dsh-tui'), before); assert.equal(f.text('companion'), before);
+  assert.equal(f.text('dsh-tui'), before);
 });
 
 for (const globalConfig of [false, 0, '']) test(`invalid falsy recovery manifest config ${JSON.stringify(globalConfig)} cannot silently enable defaults`, () => {

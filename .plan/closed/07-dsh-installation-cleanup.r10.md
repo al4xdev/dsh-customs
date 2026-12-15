@@ -1,7 +1,7 @@
 # Final post-cutover cleanup and user survey
 
 ## Current authorization
-User applied the finalizer: 404 canonical links / 205 obsolete removed; main confirmed stage completed / canonical 404 / zero actions, web running. Now requested removing the remnants 'everything now' and a survey of where DSH was scattered across the user environment. Use goal fdbad938 to execute; do not delete data by interpreting everything literally. Companion/frontend/Android prototype remains excluded.
+User applied the finalizer: 404 canonical links / 205 obsolete removed; main confirmed stage completed / canonical 404 / zero actions, web running. Now requested removing the remnants 'everything now' and a survey of where DSH was scattered across the user environment. Use goal fdbad938 to execute; do not delete data by interpreting everything literally.
 
 ## Targets and gates
 1. Revalidate own metadata/processes, profile/canonical/source symlinks, and public executable references to old roots. No content of credentials/sessions/env/journals/model calls.

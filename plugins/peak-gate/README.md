@@ -73,8 +73,6 @@ In `America/Sao_Paulo` (UTC-3) the shipped windows land on **22:00-01:00**
   opens and finishes inside it, which price applies is the provider's call; the
   pre-margin exists to keep long runs from straddling that edge.
 - **A long hold is silent.** Nothing renders a countdown for a middleware hold.
-- **Companion profile does not load it.** Scheduled holds there would park the
-  companion service.
 
 ## Per-profile behavior
 

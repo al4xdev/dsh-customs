@@ -203,7 +203,7 @@ test('sandbox copies the profile below a shadow HOME; state and secrets stay out
   assert.deepEqual(box.skippedProfileDirs, ['state']);
   // The profile-relative plugin path resolves to the same real file as from ~/.dsh.
   assert.equal(await realpath(resolve(box.profileDir, '../../../git/my/repo/plugins/x.mjs')), join(home, 'git/my/repo/plugins/x.mjs'));
-  assert.deepEqual(dshHomeInputs(['AGENTS.md', 'CLAUDE.md', 'oauth-tokens', '.env', 'Companion', 'logs', 'skills', '.agent-presets', 'sessions']), ['.agent-presets', 'AGENTS.md', 'CLAUDE.md', 'skills']);
+  assert.deepEqual(dshHomeInputs(['AGENTS.md', 'CLAUDE.md', 'oauth-tokens', '.env', 'logs', 'skills', '.agent-presets', 'sessions']), ['.agent-presets', 'AGENTS.md', 'CLAUDE.md', 'skills']);
 });
 
 // ── end to end, against the installed runtime ────────────────────────────────
@@ -216,7 +216,7 @@ const fingerprint = dir => Object.fromEntries(readdirSync(dir).map(name => {
   return [name, stat.isFile() ? `${stat.mtimeMs}:${createHash('sha256').update(readFileSync(path)).digest('hex')}` : `${stat.isSymbolicLink() ? 'link' : 'dir'}:${statSync(path).mtimeMs}`];
 }));
 
-for (const profile of ['dsh-tui', 'companion']) {
+for (const profile of ['dsh-tui']) {
   test(`${profile}: offline capture never touches the real profile`, { skip: !hasProfile(profile) && `no ${profile} profile or runtime here`, timeout: 180_000 }, async () => {
     const realProfile = join(dshHome, 'profiles', profile);
     const before = fingerprint(realProfile);

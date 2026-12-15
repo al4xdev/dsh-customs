@@ -6,10 +6,9 @@ Improve the repository documentation for public open-source release by adding a 
 ---
 
 ## 1. Executive Introduction in Root `README.md`
-- Add a clear, welcoming summary at the top of `README.md` introducing the repository as a modular monorepo/lab with three core pillars:
+- Add a clear, welcoming summary at the top of `README.md` introducing the repository as a modular monorepo/lab with two core pillars:
   1. Modular DSH plugins and extensions (`plugins/`).
-  2. Native Android Companion application built with Jetpack Compose (`android/companion/`).
-  3. Bootstrap tooling, offline prompt audits, and container recipes (`tools/`).
+  2. Bootstrap tooling, offline prompt audits, and container recipes (`tools/`).
 - Preserve existing deep technical specifications intact.
 
 ---
@@ -28,7 +27,6 @@ Improve the repository documentation for public open-source release by adding a 
 Create a comprehensive matrix categorizing:
 - **Standalone:** Independent plugins running on any standard DSH install (`trash`, `list`, `apply-patch`, `grammar-fix`, `codex-transient-close`, `workspace-context`, `managed-plans`, `llm-resilience`, `agent-self-heal`).
 - **External Dependencies:** Plugins requiring external binaries or services (`browser`, `music`, `research`).
-- **Companion Ecosystem:** Plugins bound to the Android app and mobile transport (`companion-api`, `companion-transport`, `companion-download`, `companion-workspace`, `session`, `session-create`).
 
 ---
 

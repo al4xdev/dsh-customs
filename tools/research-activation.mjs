@@ -4,8 +4,8 @@
  *
  * CLI: --check (default), --write, --rollback RECEIPT [--write], --profiles-dir DIR,
  *      --root DIR. Exit: 0 current/success, 1 pending/conflicts, 2 invalid/ambiguous.
- * Both live profiles (dsh-tui, companion) are mandatory; the lab web/headless/tui
- * profiles were retired on 2026-11-13. Future writes append a private patch block and
+ * The live profile (dsh-tui) is mandatory; the lab web/headless/tui profiles were
+ * retired on 2026-11-13. Future writes append a private patch block and
  * create local immutable preset artifacts; never rewrite the original patch body.
  * Config patches replace (not merge) objects in the real include implementation.
  * YAML ASTs retain !!js as tagged data, NEVER execute it. Dynamic target configs,
@@ -22,7 +22,7 @@ import { dirname, resolve, join, relative, isAbsolute, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isProfileRelative, profileRelative, resolveProfilePath } from './profile-paths.mjs';
 
-export const PROFILES = ['dsh-tui', 'companion'];
+export const PROFILES = ['dsh-tui'];
 export const RESEARCH_ID = 'alex-research';
 const WEB = '@deepseek-ai/dsh-tool-web';
 const PRESET = '@deepseek-ai/dsh-agent-preset';
@@ -326,7 +326,7 @@ export function main(argv = process.argv.slice(2)) {
       if (a === '--root') options.root = resolve(value);
       else if (a === '--profiles-dir') options.profilesDir = resolve(value); else receipt = value;
     } else if (a === '--help') {
-      console.log('research-activation [--check|--write] [--root DIR] [--profiles-dir DIR] [--rollback RECEIPT]\nDefault is read-only. Five profiles required. Exit 0=current, 1=changes/conflicts, 2=refused.'); return 0;
+      console.log('research-activation [--check|--write] [--root DIR] [--profiles-dir DIR] [--rollback RECEIPT]\nDefault is read-only. The dsh-tui profile is required. Exit 0=current, 1=changes/conflicts, 2=refused.'); return 0;
     } else fail(`unknown argument: ${a}`);
   }
   if (receipt) {

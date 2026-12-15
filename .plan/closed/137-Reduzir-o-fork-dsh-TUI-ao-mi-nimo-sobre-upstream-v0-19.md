@@ -32,7 +32,7 @@ Cada item fica num commit próprio sobre `upstream/main`, para cair sozinho quan
 3. Plugin `grammar-fix`: absorver apresentação, dicas e strings; consumir o hook novo.
 4. Aplicar os commits residuais (itens 4, 6, 7 e 8) sobre a branch nova, incluindo os dois pontos de registro do item 6.
 5. Rodar build e os verifies do upstream mais os do fork que sobrarem (`verify-question-provider-guard`, launchpad), além dos testes de `plugins/managed-plans` e `plugins/grammar-fix`.
-6. Ajustar os testes de dsh-customs que importam o OAuth do fork com `retryPolicies` (`plugins/session/resume-runtime.test.mjs`, `tools/clean-install/inventory.mjs` marker `oauth32`).
+6. Ajustar os testes de dsh-customs que importam o OAuth do fork com `retryPolicies` (`tools/clean-install/inventory.mjs` marker `oauth32`).
 7. Depois de aprovado e instalado, rodar `npm run prompt:audit` e reportar qualquer diff de baseline.
 8. Rascunhar as issues/PRs upstream dos itens 4, 5, 6, 7 e 8 em `.dumps/`, para o dono revisar antes de publicar.
 

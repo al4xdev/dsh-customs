@@ -5,7 +5,7 @@
 // Read AGENTS.md (repo root) before acting on its result.
 //
 //   node tools/prompt-audit/audit.mjs                       # dsh-tui
-//   node tools/prompt-audit/audit.mjs --profile dsh-tui --profile companion
+//   node tools/prompt-audit/audit.mjs --profile dsh-tui
 //   node tools/prompt-audit/audit.mjs --profile dsh-tui --update   # owner's OK only
 //   node tools/prompt-audit/audit.mjs --full                 # local review dump in .dumps/
 //
@@ -13,8 +13,7 @@
 // process behind guards.mjs. It boots a COPY of the profile inside a temporary
 // DSH_HOME (sandbox.mjs), never ~/.dsh/profiles/<name> itself: dsh rewrites a
 // profile's root cordis.yml on every boot or `--dump-config`, and live-reloading
-// profiles (the lab Companion, running TUIs) react to that write — Companion latches
-// a stale service state until restarted. The real ~/.dsh is only read. The sandbox is
+// profiles (running TUIs) react to that write. The real ~/.dsh is only read. The sandbox is
 // left under /tmp after the run. A profile absent on this machine is skipped.
 import { spawn } from 'node:child_process';
 import { existsSync } from 'node:fs';

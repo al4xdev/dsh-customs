@@ -1,8 +1,7 @@
 // Temporary layout the capture child boots in. The real profile directory is never
 // booted: dsh rewrites a profile's root cordis.yml on every boot or `--dump-config`
-// (even when identical), and profiles with `patchReload: live` (the lab Companion) or a
-// running TUI hot-reload on that write; Companion then shows a stale service state
-// until restarted. Everything the boot may write lands in this copy instead.
+// (even when identical), and profiles with `patchReload: live` or a running TUI
+// hot-reload on that write. Everything the boot may write lands in this copy instead.
 //
 //   <root>/home/            shadow of $HOME for path resolution only (the child keeps the
 //                           real HOME): one symlink per top-level entry, except the

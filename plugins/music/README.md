@@ -81,7 +81,7 @@ the environment in advance if network-free playback is required.
 The maintained `plugins/activation.json` contains:
 
 ```json
-{ "id": "alex-music", "module": "music/index.mjs", "profiles": ["dsh-tui", "companion"], "overlay": false }
+{ "id": "alex-music", "module": "music/index.mjs", "profiles": ["dsh-tui"], "overlay": false }
 ```
 
 After ensuring uv and the standalone project are available to the DSH process,
@@ -90,20 +90,17 @@ review/apply registration from the repository root:
 ```fish
 node tools/activate.mjs
 node tools/activate.mjs --write --profile dsh-tui
-node tools/activate.mjs --write --profile companion
 ```
 
 Review **all** reported drift before `--write`; it can activate other pending
 manifest edits too. For this delivery the parent installed only the specific
-`alex-music` host row in the live `dsh-tui` and `companion` patches, preserving
-unrelated rows. It did not restart or reload either runtime. The commands above
+`alex-music` host row in the live `dsh-tui` patch, preserving unrelated rows.
+It did not restart or reload the runtime. The commands above
 remain full-generator installation instructions, not a record of commands run.
 The generated host profile row is an absolute module path to
 `plugins/music/index.mjs`; the module exports `inject = ['commands']`, so no
-`tools` injection or preset tool registration is needed. The companion's
-isolated model tool inventory stays unchanged. No change to its profile source
-is needed: the manifest is already the managed host plugin authority. Other
-profiles and the generic overlay do not receive this plugin. Start a fresh DSH
+`tools` injection or preset tool registration is needed. The manifest is the
+managed host plugin authority. Other profiles and the generic overlay do not receive this plugin. Start a fresh DSH
 process using the chosen profile to verify command discovery after activation;
 no runtime restart or reload is triggered here.
 
@@ -157,4 +154,4 @@ records, and omission of rejected secret-like input (skipped without DSH).
 Tests never
 touch credentials, play music, install dependencies, or call a provider.
 These tests are not a claim of
-live player behavior or of an activated TUI/companion session.
+live player behavior or of an activated TUI session.

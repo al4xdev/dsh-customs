@@ -86,7 +86,7 @@ reopening under the old pair. Roll back only sessions/processes that never ran
 the new pair, or keep owner7/controller6 for those sessions.
 
 **Manual rollback (one-way, never automatic):**
-1. Close every DSH process (TUI, web, headless, Companion host).
+1. Close every DSH process (TUI, web, headless).
 2. Run `node tools/resilience/scan-retry-ordinals.mjs` (read-only). Its `ownerV2`
    list names the sessions already written by owner7; under owner6 they fail to
    reopen. If any matter, do not roll back: fix forward instead.
@@ -232,12 +232,9 @@ carries `recoveryWake: {kind: 'live-human-inbox', inboxSeq}`. The SDK does not
 let a plugin claim the inbox mid-step, so the retried request does not yet
 contain that message: it stays queued and is delivered at the next native step
 or turn boundary, exactly as without a wait. Model/peer-initiated or label-only
-messages never wake a wait. Not yet: messages relayed from the Android Companion
-through the session bridge (`plugins/session/bridge.mjs`, human-approved
-allowed-once) arrive as a bare `{role:'user', source:{kind:'user'}}` with no
-`rpcId` or delivery marker — the same shape `/plan new` (managed-plans) and other
-plugin sends use — so owner7 cannot tell them apart and does not wake on them.
-A narrow fixed marker on bridge deliveries would be needed (session plugin owner).
+messages never wake a wait. Plugin sends such as `/plan new` (managed-plans) arrive
+as a bare `{role:'user', source:{kind:'user'}}` with no `rpcId` or delivery marker,
+so owner7 cannot tell them from a human message and does not wake on them.
 
 These operations are **not atomic**. Abort or uncertain/failed append prevents
 our replay decision and records `aborted`/`append-failed` when possible. A spent

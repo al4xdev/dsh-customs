@@ -16,7 +16,7 @@ Execute under goal `goal-088b322f-eac8-40f6-be0a-fc5c9b9d7f2e`: native research 
 4. Failures 429, quotas, timeout, authentication, or blocking are recorded per source/stage. Deliver results collected from other sources and notify the agent. Do not let long-duration retry block entire research.
 5. Mandatory reads occur within the tool; results are saved before being presented. Compact return includes index, refs, coverage, errors, and consumption; full content is retrieved selectively.
 6. Test concurrency, limits, cancellation, partial failures, persistence, security, and continuation. Validate real integrations in controlled manner without purchasing APIs.
-7. Update activation across all profiles, including companion isolation per real interface. Remove only exposure of default search; preserve necessary backend service and compatible reading. Reversible configuration, without forcibly restarting a session in use.
+7. Update activation across all profiles. Remove only exposure of default search; preserve necessary backend service and compatible reading. Reversible configuration, without forcibly restarting a session in use.
 8. Verify registered tools in test runtime and final configurations. Document necessity of reopening existing profiles if loading is not dynamic; do not claim hot reload without evidence.
 
 ## Implementation decisions

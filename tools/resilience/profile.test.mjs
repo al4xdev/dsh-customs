@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import test from 'node:test';
-import { YAML } from '../session-companion/profile.mjs';
+import YAML from 'yaml';
 import { ProfileMigrationError, RESILIENCE_PROFILES, migrateResilienceProfile } from './profile.mjs';
 
 const root = '/verified/repo';
@@ -96,10 +96,10 @@ test('all five maintained profiles get universal defaults with compatibility exp
 });
 
 for (const source of ['', '# empty owner patch\n', '# flow empty patch\n[]\n']) test(`empty patch is supported without host or filesystem access: ${JSON.stringify(source)}`, () => {
-  const result = migrate(source, 'companion');
+  const result = migrate(source, 'dsh-tui');
   assert.equal(parse(result.candidate).find(row => row.id === 'llm-retry').disabled, true);
   assert.equal(plugins(result.candidate).length, 3);
-  assert.equal(migrate(result.candidate, 'companion').changed, false);
+  assert.equal(migrate(result.candidate, 'dsh-tui').changed, false);
 });
 
 test('explicit normal optout remains registered and becomes an explicit central sparse exception', () => {

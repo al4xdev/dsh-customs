@@ -65,10 +65,4 @@ of a fresh session for each audited profile and checks the harness text against
   tests the tool itself.
 - **Never** audit by booting or dumping a real profile, including
   `dsh --profile <name> --dump-config`: dsh rewrites the profile's `cordis.yml` and
-  live-reloading profiles (the lab Companion, running TUIs) react. Companion then shows
-  "Estado do serviço desatualizado" until its service restarts. The audit boots a copy
-  under `/tmp`.
-- The `companion` profile names lab-only `/home/alex/...` paths. On a machine without
-  them (the audit prints a note), its composition lacks the Companion instructions file
-  and workspace skills, so a companion diff there or on the lab can be a machine
-  difference: say so to the owner rather than updating the baseline.
+  running TUIs hot-reload. The audit boots a copy under `/tmp`.
