@@ -7,6 +7,7 @@ import { createServer } from 'node:http';
 import { hostRequire } from './host.mjs';
 import { install } from './index.mjs';
 import { BrowserError } from './errors.mjs';
+import { DEFAULT_CONFIG } from './config.mjs';
 
 const require = hostRequire();
 const load = name => import(require.resolve(`@deepseek-ai/${name}`));
@@ -38,7 +39,7 @@ async function fixture(mode = 'danger-full-access', profile = {}) {
     async *stream() { throw new Error('Offline browser suite must not call an LLM'); }
   }
   ctx.llm.registerAdapter(['browser-fixture'], new FixtureAdapter());
-  const installed = install(ctx, { browserCache: join(process.env.HOME, '.cache', 'dsh-browser', 'task05-stable'), ...profile });
+  const installed = install(ctx, { browserCache: DEFAULT_CONFIG.browserCache, ...profile });
   ctx.tools.register({ name: 'safe_fixture', description: 'Safe test-only tool', parameters: { type: 'object', properties: {}, additionalProperties: false }, output: { schema: { type: 'string' }, render: (_args, value) => [{ type: 'text', text: value }] }, execute: async () => 'safe' });
   let count = 0;
   // 0.3 removed sessions.create: build the data, then prepare/enter/announce the live Session.
