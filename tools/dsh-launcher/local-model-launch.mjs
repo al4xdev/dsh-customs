@@ -8,8 +8,10 @@ import { spawn, spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
-import { load } from 'js-yaml';
-import { applyEntryPatches, entryListSchema } from '@deepseek-ai/cordis-plugin-include';
+// DSH 0.3 (cordis-plugin-include 1.2): Include's own YAML dialect keeps `!!js` as expression
+// nodes, and stringifyEntryYaml writes them back as `!!js`, so the overlay keeps every
+// expression of the rows it re-emits (a JSON overlay would flatten them).
+import { applyEntryPatches, parseEntryYaml, stringifyEntryYaml } from '@deepseek-ai/cordis-plugin-include';
 
 const baseURL = (process.env.DSH_LOCAL_URL ?? 'http://127.0.0.1:8080/v1').replace(/\/$/, '');
 const root = baseURL.replace(/\/v1$/, '');
@@ -95,7 +97,7 @@ function readLaunchEntries() {
         encoding: 'utf8', timeout: 10000, maxBuffer: 8 * 1024 * 1024,
     });
     if (dump.error || dump.status !== 0) throw dump.error ?? new Error('Falha no dump da configuração da TUI.');
-    return load(dump.stdout, { schema: entryListSchema });
+    return parseEntryYaml(dump.stdout);
 }
 
 const INCLUDE = '@deepseek-ai/cordis-plugin-include';
@@ -152,11 +154,11 @@ function patchInclude(row, base, seen) {
     try {
         let children;
         try {
-            children = load(readFileSync(file, 'utf8'), { schema: entryListSchema });
+            children = parseEntryYaml(readFileSync(file, 'utf8'));
         } catch {
             return; // unreadable include: the loader reports it and nothing here is ours
         }
-        const scoped = applyEntryPatches(children, row.config.patches, () => {});
+        const { data: scoped } = applyEntryPatches(children, row.config.patches, () => {});
         const own = findEntry(scoped, 'compaction-basic');
         if (own) {
             return { ...row, config: { ...row.config, patches: [...(row.config.patches ?? []), compactionPolicy(own)] } };
@@ -328,7 +330,7 @@ if (pinnedModel) {
 // O overlay vive apenas no descritor 3; nenhum arquivo é criado em disco.
 const child = patch.length
     ? spawn('bash', ['-c', 'patch=$1; shift; exec "$@" 3< <(printf "%s" "$patch")',
-        'dsht', JSON.stringify(patch), executable, '--profile', 'dsh-tui',
+        'dsht', stringifyEntryYaml(patch), executable, '--profile', 'dsh-tui',
         '--patch', '/dev/fd/3', ...process.argv.slice(2)], { stdio: 'inherit' })
     : spawn(executable, args, { stdio: 'inherit' });
 child.on('error', error => { process.stderr.write(`${error.message}\n`); process.exitCode = 1; });

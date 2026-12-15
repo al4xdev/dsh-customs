@@ -116,6 +116,13 @@ export async function installHost({ home = process.env.HOME, repo = repoDefault 
   }
   await copyFile(join(repo, 'tools/dsh-launcher/local-model-launch.mjs'), join(paths.install, 'local-model-launch.mjs'));
   wiring.push({ launcher: join(paths.install, 'local-model-launch.mjs') });
+  // node-pty was rebuilt against this Node's headers, so the runtime must run on it, not on
+  // whatever `node` the shell resolves (an nvm default change or a stale inherited
+  // nvm_default_version falls back to the system Node). The fish `dsh` puts bin/ first on
+  // PATH, which also covers the `#!/usr/bin/env node` of node_modules/.bin/dsh.
+  await mkdir(join(paths.install, 'bin'), { mode: 0o700 });
+  await symlink(process.execPath, join(paths.install, 'bin/node'));
+  wiring.push({ node: join(paths.install, 'bin/node'), target: process.execPath });
   const profiles = join(paths.dshHome, 'profiles');
   for (const link of [join(profiles, 'node_modules'), join(profiles, 'dsh-tui', 'node_modules')]) {
     if (!await statOrNull(dirname(link))) { wiring.push({ link, state: 'skipped-no-profile' }); continue; }

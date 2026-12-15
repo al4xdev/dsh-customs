@@ -146,8 +146,10 @@ dsh   # fish function from dotfiles → local-model-launch.mjs → --profile dsh
 `--fresh` refuses an existing runtime or build. Besides the runtime in
 `~/.local/share/dsh-cli`, it creates only what dotfiles does not carry, and only where
 missing: the `frontend/dsh-tui` checkout (branch `custom`), the
-`~/.dsh/profiles/{,dsh-tui/}node_modules` links to the runtime, and a copy of
-`tools/dsh-launcher/local-model-launch.mjs` in the runtime. It writes
+`~/.dsh/profiles/{,dsh-tui/}node_modules` links to the runtime, a copy of
+`tools/dsh-launcher/local-model-launch.mjs` in the runtime, and `bin/node`, a link to
+the Node that built it. node-pty is compiled for that Node, so the fish `dsh` puts
+`bin/` first on PATH: an nvm default change cannot move the TUI to another Node. It writes
 `host-install-receipt.json` there. OAuth login is manual in the TUI; the first launch
 shows the welcome guide (`Esc` skips). After installing, run the prompt audit
 (see [AGENTS.md](AGENTS.md)).

@@ -8,14 +8,14 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
 import { chmod, copyFile, mkdir, mkdtemp, readFile, symlink, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { homedir, tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 
 const REPO = resolve(import.meta.dirname, '../..');
-const RUNTIME = process.env.DSH_INSTALL_ROOT ?? '/home/alex/.local/share/dsh-cli';
+const RUNTIME = process.env.DSH_INSTALL_ROOT ?? join(homedir(), '.local/share/dsh-cli');
 const runtimeModules = join(RUNTIME, 'node_modules');
-const skip = !existsSync(join(runtimeModules, 'js-yaml')) && 'installed DSH runtime not found';
+const skip = !existsSync(join(runtimeModules, '@deepseek-ai/cordis-plugin-include')) && 'installed DSH runtime not found';
 
 const dump = `# Fixture: root compaction plus a preset whose plugin list is an include chain.
 - id: compaction-basic
@@ -32,6 +32,9 @@ const dump = `# Fixture: root compaction plus a preset whose plugin list is an i
     id: standard
     order: 1
     plugins:
+      - id: tool-pwsh
+        name: '@deepseek-ai/dsh-tool-pwsh'
+        disabled: !!js process.platform !== 'win32'
       - id: research-plugins
         name: '@deepseek-ai/cordis-plugin-include'
         config:
@@ -97,7 +100,10 @@ async function runLauncher(files = { 'research.yml': research, 'managed.yml': ma
             LAUNCH_TEST_DUMP: dumpPath, LAUNCH_TEST_PATCH: patchPath },
     });
     assert.equal(run.status, 0, run.stderr || 'launcher exited non-zero');
-    return JSON.parse(await readFile(patchPath, 'utf8'));
+    // The overlay is Include YAML (stringifyEntryYaml), so `!!js` expressions survive it.
+    const { parseEntryYaml } = await import(join(runtimeModules, '@deepseek-ai/cordis-plugin-include/lib/index.js'));
+    const text = await readFile(patchPath, 'utf8');
+    return Object.assign(parseEntryYaml(text), { text });
 }
 
 // A server in a child process: runLauncher blocks this one's event loop while it waits.
@@ -131,7 +137,9 @@ test('carries the local compaction policy down the preset include chain', { skip
     assert.ok(root.config.modelPolicies.some(policy => policy.model === 'gpt-x'), 'existing root policies survive');
 
     const preset = patch.find(row => row.id === 'preset-standard');
-    const [outer] = preset.config.plugins;
+    // A JSON overlay flattened `!!js` rows the launcher re-emits; Include YAML keeps them.
+    assert.match(patch.text, /disabled: !!js process\.platform !== ["']win32["']/);
+    const [, outer] = preset.config.plugins;
     assert.equal(outer.id, 'research-plugins');
     const [carried] = outer.config.patches;
     assert.equal(carried.id, 'managed-plugins');
@@ -215,7 +223,7 @@ test('an include wrapped in a group is still reached', { skip }, async () => {
         path: ./managed.yml
 `;
     const patch = await runLauncher({ 'research.yml': grouped, 'managed.yml': managed });
-    const [carried] = patch.find(row => row.id === 'preset-standard').config.plugins[0].config.patches;
+    const [carried] = patch.find(row => row.id === 'preset-standard').config.plugins.find(row => row.id === 'research-plugins').config.patches;
     assert.equal(carried.id, 'managed-plugins');
     assert.equal(carried.config.patches[0].id, 'compaction-basic');
 });
