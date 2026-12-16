@@ -199,7 +199,7 @@ window.__ModuleLoader__.load({
       return () => container.removeEventListener('pointerdown', onPointerDown);
     }
 
-    function attachRubberBand(scrollEl, targetSelector = '.se-home-header, .se-hero, .se-search-wrap, .se-filter-row, .se-session-card') {
+    function attachRubberBand(scrollEl, targetSelector = '.se-hero, .se-search-wrap, .se-filter-row, .se-session-card') {
       if (!scrollEl || !('ontouchstart' in window)) return () => {};
       if (window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches) return () => {};
       let startY = 0;
