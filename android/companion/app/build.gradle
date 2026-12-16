@@ -1,0 +1,42 @@
+plugins {
+    id 'com.android.application'
+}
+
+def appVersionName = System.getenv('COMPANION_VERSION_NAME') ?: '2.0.0'
+def appVersionCode = (System.getenv('COMPANION_VERSION_CODE') ?: '1') as Integer
+def baseUrl = System.getenv('COMPANION_BASE_URL') ?: 'https://dsh.tail37b3d7.ts.net:8443/'
+
+android {
+    namespace = 'com.al4xdev.dshcompanion'
+    compileSdk = 36
+
+    buildFeatures {
+        buildConfig = true
+    }
+
+    defaultConfig {
+        applicationId = 'com.al4xdev.dshcompanion'
+        minSdk = 29
+        targetSdk = 36
+        versionCode = appVersionCode
+        versionName = appVersionName
+        buildConfigField 'String', 'COMPANION_BASE_URL', "\"${baseUrl}\""
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled = false
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}
+
+dependencies {
+    implementation 'androidx.core:core-ktx:1.18.0'
+    implementation 'androidx.appcompat:appcompat:1.7.1'
+    implementation 'androidx.webkit:webkit:1.13.0'
+}

@@ -17,3 +17,9 @@ frontend/dsh-tui/
 
 # Image generator artifacts / logs
 z_image_universal.log
+
+# Android companion build artifacts
+android/companion/.gradle/
+android/companion/.kotlin/
+android/companion/app/build/
+android/companion/build/
