@@ -361,7 +361,7 @@ test('a user image is attached, downscaled to Claude bounds and marked in the te
   assert.deepEqual(targets.at(-1), { id: 'pic1', ...imageTarget({ width: 3000, height: 2000 }) });
   const target = targets.at(-1);
   assert.ok(Math.max(target.width, target.height) <= 1568 && target.width * target.height <= 1_150_000);
-  assert.deepEqual(imageTarget({ width: 400, height: 300 }), { width: 400, height: 300, maxBytes: 3_500_000 }, 'never upscaled');
+  assert.deepEqual(imageTarget({ width: 400, height: 300 }), { width: 400, height: 300, maxImageBytes: 3_500_000, imageTargetBytes: 3_500_000 }, 'never upscaled');
 });
 
 test('an image in a tool result (read_image) reaches Claude inside that result', async t => {

@@ -109,7 +109,15 @@ const textOf = (content, images) => (content ?? []).map(block => {
 export function imageTarget(ref) {
   const width = Number(ref?.width) || IMAGE_LONG_EDGE, height = Number(ref?.height) || IMAGE_LONG_EDGE;
   const scale = Math.min(1, IMAGE_LONG_EDGE / Math.max(width, height), Math.sqrt(IMAGE_PIXELS / (width * height)));
-  return { width: Math.max(1, Math.floor(width * scale)), height: Math.max(1, Math.floor(height * scale)), maxBytes: IMAGE_BYTES };
+  // dsh 0.3 (ImageRequestTarget) names the byte cap `maxImageBytes` and adds the preferred
+  // `imageTargetBytes`, both validated: the 0.2 `maxBytes` made every read fail with
+  // INVALID_ATTACHMENT_REF, so Claude got "[image could not be loaded]" instead of the image.
+  return {
+    width: Math.max(1, Math.floor(width * scale)),
+    height: Math.max(1, Math.floor(height * scale)),
+    maxImageBytes: IMAGE_BYTES,
+    imageTargetBytes: IMAGE_BYTES,
+  };
 }
 
 /** The messages after the last assistant message: what this step adds. */
