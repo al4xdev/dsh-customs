@@ -135,6 +135,57 @@ Capture produces WebM per Page, not execution traces or action recordings. Stop 
 
 Trace ZIP is context-scoped, sensitive, and requires explicit approval. Simultaneous video and trace are blocked where recorder conflicts; `partial`/`failed` is not a delivered capture.
 
+## Saved flows (RPA without code)
+
+A flow is a YAML file in the workspace, `.dsh/browser-flows/<name>.yml`, listing steps of the
+reviewed catalog. It is data, not code: the host runs each step through the same validation,
+policy and broker path as a tool call (`flows.mjs`). Operations: `flows.list`, `flows.get`,
+`flows.save` (validated before writing), `flows.run` (background job, returns a `runId` at
+once), `flows.status` (`waitMs` up to 25 s waits for a change), `flows.continue`, `flows.cancel`.
+
+```yaml
+description: Situação cadastral de um CNPJ
+inputs:
+  cnpj: { description: só dígitos, pattern: "^[0-9]{14}$" }
+outputs: [situacao]
+defaults: { retry: 1 }
+steps:
+  - op: session.open                      # profile: agent by default (cookies persist)
+  - op: page.navigate
+    args: { url: "https://example.gov/consulta" }
+  - op: interact.fill
+    args: { target: { kind: role, role: textbox, name: CNPJ }, value: "{{inputs.cnpj}}" }
+  - handoff:                               # only when the page shows one of these
+      message: "Resolva o captcha da consulta do CNPJ {{inputs.cnpj}}"
+      ifTextIncludes: [captcha, "não sou um robô"]
+  - op: interact.click
+    args: { target: { kind: role, role: button, name: Consultar } }
+  - op: observe.text
+    args: { target: { kind: testId, value: situacao } }
+    extract:
+      situacao: { regex: "SITUAÇÃO:\\s*(\\w+)" }
+```
+
+- **Steps**: `op` from an allowlist (session open/close, page navigation and waits, observe,
+  interact, screenshot). Approval-gated operations (dialogs, uploads, exports, traces) and the
+  disabled `advanced.*` branch are refused: a background job has no owner to approve them.
+  Session ids are filled in by the runner. `{{inputs.x}}` and `{{out.x}}` work in any string.
+- **extract**: `from` (a dotted path of the result, default `data.text`), `regex` (first group),
+  `required` (default true: a miss fails the step), `trim`.
+- **handoff**: headed mode is browser-wide, so the runner closes the headless session (its
+  cookies are saved), opens a visible agent-profile window on the same URL and waits
+  (`waiting_human`, 30 min). The agent asks the owner with `ask_user_question`, then
+  `flows.continue {runId}`. With `ifTextIncludes`, it hands off only when the ARIA snapshot
+  (plus body text if `allowCss`) contains one of the strings. It needs `allowHeaded` and
+  `agentProfile`, and no other open session in the worker.
+- **Self-healing**: a failed step leaves the run `failed` with the step, error, URL and a page
+  snapshot, and the session open (until the session idles out). Fix the step with `flows.save`
+  and `flows.continue {runId, reload:true}` retries that step with the new definition. Every
+  failure is appended to `.dsh/browser-flows/.journal.jsonl`: the evidence for refining flows
+  and this plugin (recurring codes point at missing operations or bad defaults).
+- Runs live in host memory (last 20 per agent, one active at a time) and stop with the agent.
+  Cancelling a running step aborts it, which discards the agent's worker like any cancelled call.
+
 ## Policies, Artifacts, and Limits
 
 Optional configuration in `<git-root>/.agents/config.json` under namespace `dshCustoms.browser`, preserving existing fields. A project can disable or tighten limits/features, but cannot expand administrative policy; `browserCache` is a profile setting, not a project override. Example opt-out:

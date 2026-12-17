@@ -267,6 +267,8 @@ test('all baseline input schemas compile and accept their canonical minimal fixt
     'media.video.stop': { captureId: 'capture-owned' }, 'media.trace.status': { captureId: 'capture-owned' }, 'media.trace.stop': { captureId: 'capture-owned' },
     'files.upload': { paths: ['authorized.txt'], target: target() }, 'files.downloads.status': { downloadId: 'download-owned' },
     'artifacts.inspect': { artifactId: 'artifact-owned' }, 'artifacts.export': { artifactId: 'artifact-owned', destination: 'exports/evidence.png' },
+    'flows.get': { name: 'receita-cnpj' }, 'flows.save': { name: 'receita-cnpj', content: 'steps: []' }, 'flows.run': { name: 'receita-cnpj' },
+    'flows.continue': { runId: 'fr_00000000-run' }, 'flows.cancel': { runId: 'fr_00000000-run' },
   };
   const config = normalizeConfig({ allowDownloads: true });
   for (const descriptor of OPERATIONS.filter(item => item.availability === 'verified' && !['help', 'describe', 'capabilities'].includes(item.operation))) {
