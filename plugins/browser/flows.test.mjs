@@ -240,3 +240,72 @@ test('cancelling a batch stops it and its current run', async () => {
   await runner.startBatch('receita', [{ url: 'https://c.test/' }], { output: 'stop2' }); // a new batch is allowed after
   await runner.cancelBatch(runner.batch.batchId);
 });
+
+// Regressions found by the batch critic (2026-12-18): races between a batch and manual calls.
+async function hooked(hook) {
+  const root = await mkdtemp(join(tmpdir(), 'flows-hook-'));
+  const store = new FlowStore(root, yaml);
+  await store.save('receita', RECEITA);
+  const ctx = { pageHas: '' }; let sessions = 0; let runner;
+  const invoke = async input => {
+    const early = await hook?.(input, ctx, runner); if (early) return early;
+    switch (input.operation) {
+      case 'session.open': sessions++; return { refs: { sessionId: `bs_${sessions}` }, data: { sessionId: `bs_${sessions}` } };
+      case 'page.navigate': return { refs: {}, data: { url: input.args.url } };
+      case 'observe.snapshot': return { refs: {}, data: { snapshot: `- main: ${ctx.pageHas}` } };
+      case 'observe.text': return { refs: {}, data: { text: 'SITUAÇÃO: ATIVA' } };
+      default: return { refs: {}, data: {} };
+    }
+  };
+  runner = new FlowRunner({ invoke, store, config });
+  return { runner, store };
+}
+const sleep = ms => new Promise(wake => setTimeout(wake, ms));
+const alive = runner => [...runner.runs.values()].filter(run => ['running', 'waiting_human'].includes(run.state));
+
+test('cancelling a batch during its retry leaves no orphan run', async () => {
+  let navFailed = false, closes = 0;
+  const { runner } = await hooked(async (input, ctx, r) => {
+    if (input.operation === 'page.navigate' && !navFailed) { navFailed = true; ctx.pageHas = 'captcha'; throw new BrowserError('TIMEOUT', 'slow'); }
+    if (input.operation === 'session.close' && ++closes === 1) await r.cancelBatch(r.batch.batchId);
+  });
+  await runner.startBatch('receita', [{ url: 'https://a.test/' }], { output: 'a' });
+  await sleep(300);
+  assert.equal(runner.batchView().state, 'cancelled');
+  assert.equal(alive(runner).length, 0);
+});
+
+test('while a batch is active a manual run is refused, and a resume never runs beside another run', async () => {
+  let failOnce = true;
+  const { runner } = await hooked(async input => { if (input.operation === 'observe.text' && failOnce) { failOnce = false; throw new BrowserError('POLICY_DENIED', 'nope'); } });
+  await runner.startBatch('receita', [{ url: 'https://a.test/' }, { url: 'https://b.test/' }], { output: 'd' });
+  const paused = await settleBatch(runner, ['paused']);
+  await assert.rejects(runner.start('receita', { url: 'https://z.test/' }), /A batch is active/);
+  for (let i = 0; i < 25; i++) { const run = await runner.start('receita', { url: 'https://y.test/' }, { batch: { batchId: 'fb_other' } }).catch(() => null); if (run) await settle(runner, run.runId); }
+  assert.ok(runner.runs.has(paused.runId), 'the paused batch run is never evicted');
+  await runner.resume(paused.runId);
+  const done = await settleBatch(runner, ['succeeded', 'failed', 'cancelled']);
+  assert.deepEqual(done.counts, { succeeded: 2, skipped: 0, reused: 0, retried: 0 });
+});
+
+test('a cancel during the failure snapshot wins, and a reload that cannot read the flow leaves the run as it was', async () => {
+  let release; const gate = new Promise(wake => (release = wake)); let failed = false;
+  const { runner, store } = await hooked(async input => {
+    if (input.operation === 'observe.text') { failed = true; throw new BrowserError('POLICY_DENIED', 'nope'); }
+    if (input.operation === 'observe.snapshot' && failed) await gate;
+  });
+  const run = await runner.start('receita', { url: 'https://a.test/' });
+  for (let i = 0; i < 200 && !failed; i++) await sleep(5);
+  await sleep(10);
+  await runner.cancel(run.runId);
+  release(); await sleep(50);
+  assert.equal(run.state, 'cancelled');
+
+  const again = await runner.start('receita', { url: 'https://b.test/' });
+  await settle(runner, again.runId);
+  assert.equal(again.state, 'failed');
+  const { rm } = await import('node:fs/promises');
+  await rm(store.path('receita'));
+  await assert.rejects(runner.resume(again.runId, { reload: true }), { code: 'NOT_FOUND' });
+  assert.equal(again.state, 'failed');
+});

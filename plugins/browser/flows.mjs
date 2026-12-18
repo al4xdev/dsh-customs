@@ -233,8 +233,8 @@ export class FlowRunner {
   }
 
   /** Resolves when the run's state satisfies `done`; every state change goes through changed(). */
-  async until(run, done) {
-    while (!done(run.state)) await new Promise(wake => this.waiters.add(wake));
+  async until(run, done, stop = () => false) {
+    while (!done(run.state) && !stop()) await new Promise(wake => this.waiters.add(wake));
     return run.state;
   }
 
@@ -285,11 +285,14 @@ export class FlowRunner {
         const item = batch.items[batch.index];
         if (done.has(itemKey(item))) { batch.counts.reused += 1; continue; }
         let run;
+        const stopped = () => batch.state === 'cancelled';
         for (let attempt = 0; ; attempt++) {
-          run = await this.start(batch.name, item);
-          run.batchId = batch.batchId;
+          if (stopped()) return;
+          run = await this.start(batch.name, item, { batch });
           batch.runId = run.runId; this.changed();
-          await this.until(run, state => state !== 'running');
+          // cancelBatch may have landed while start() awaited: it saw the previous run, not this one.
+          if (stopped()) { await this.cancel(run.runId); return; }
+          await this.until(run, state => state !== 'running', stopped);
           if (run.state === 'failed' && attempt === 0 && TRANSIENT.has(run.failure?.code) && batch.state !== 'cancelled') {
             batch.counts.retried += 1;
             await this.cancel(run.runId);
@@ -298,10 +301,10 @@ export class FlowRunner {
           break;
         }
         // Paused while the run waits on a person or on the agent's fix.
-        while (['failed', 'waiting_human'].includes(run.state) && batch.state !== 'cancelled') {
+        while (['failed', 'waiting_human'].includes(run.state) && !stopped()) {
           batch.state = 'paused'; this.changed();
-          await this.until(run, state => !['failed', 'waiting_human'].includes(state));
-          await this.until(run, state => state !== 'running');
+          await this.until(run, state => !['failed', 'waiting_human'].includes(state), stopped);
+          await this.until(run, state => state !== 'running', stopped);
         }
         if (batch.state === 'cancelled') return;
         batch.state = 'running';
@@ -335,7 +338,9 @@ export class FlowRunner {
 
   changed() { for (const wake of this.waiters) wake(); this.waiters.clear(); }
 
-  async start(name, inputs = {}, { keepSession = false } = {}) {
+  async start(name, inputs = {}, { keepSession = false, batch } = {}) {
+    // While a batch is active only the batch starts runs: a manual run would race its browser.
+    if (!batch && this.batch && ['running', 'paused'].includes(this.batch.state)) fail('INVALID_STATE', 'A batch is active for this agent; fix or skip its current run (flows.status), or stop it with flows.cancel {batchId}.');
     const { flow } = await this.store.get(name);
     const values = checkInputs(flow, inputs);
     if ([...this.runs.values()].some(run => ['running', 'waiting_human'].includes(run.state))) fail('INVALID_STATE', 'Another flow run is active for this agent; follow it with flows.status or stop it with flows.cancel.');
@@ -343,10 +348,12 @@ export class FlowRunner {
       runId: `fr_${randomUUID()}`, name, flow, inputs: values, out: {}, state: 'running', index: 0,
       sessionId: undefined, lastUrl: undefined, keepSession, log: [], failure: undefined, handoff: undefined,
       startedAt: new Date().toISOString(), finishedAt: undefined, controller: new AbortController(), calls: 0,
+      ...(batch ? { batchId: batch.batchId } : {}),
     };
     this.runs.set(run.runId, run);
     while (this.runs.size > MAX_RUNS) {
-      const oldest = [...this.runs.values()].find(item => !['running', 'waiting_human'].includes(item.state));
+      const active = this.batch && ['running', 'paused'].includes(this.batch.state) ? this.batch.batchId : undefined;
+      const oldest = [...this.runs.values()].find(item => !['running', 'waiting_human'].includes(item.state) && !(active && item.batchId === active && ['failed'].includes(item.state)));
       if (!oldest) break;
       this.runs.delete(oldest.runId);
     }
@@ -472,8 +479,11 @@ export class FlowRunner {
 
   async failed(run, error) {
     if (['cancelled', 'succeeded'].includes(run.state)) return;
+    const before = run.state;
     const step = run.flow.steps[run.index];
     const snapshot = run.sessionId && error.code !== 'CANCELLED' ? (await this.pageText(run)).slice(0, 8000) : undefined;
+    // A cancel or a resume during the snapshot wins: never overwrite it with this failure.
+    if (run.state !== before) return;
     run.state = error.code === 'CANCELLED' ? 'cancelled' : 'failed';
     run.finishedAt = new Date().toISOString();
     run.failure = {
@@ -490,6 +500,9 @@ export class FlowRunner {
 
   async resume(runId, { reload = false } = {}) {
     const run = this.get(runId);
+    if (['waiting_human', 'failed'].includes(run.state) && [...this.runs.values()].some(item => item !== run && ['running', 'waiting_human'].includes(item.state))) fail('INVALID_STATE', 'Another flow run is active for this agent; finish or cancel it first.');
+    // Load before touching the state: a flow that no longer parses leaves the run as it was.
+    const reloaded = reload && ['waiting_human', 'failed'].includes(run.state) ? (await this.store.get(run.name)).flow : undefined;
     if (run.state === 'waiting_human') {
       clearTimeout(run.handoffTimer);
       this.note(run, { step: run.index + 1, handoff: 'resumed' });
@@ -500,10 +513,7 @@ export class FlowRunner {
       run.failure = undefined; run.finishedAt = undefined; run.state = 'running';
       run.controller = new AbortController();
     } else fail('INVALID_STATE', `Run is ${run.state}; only waiting_human or failed runs resume.`);
-    if (reload) {
-      const { flow } = await this.store.get(run.name);
-      run.flow = flow;
-    }
+    if (reloaded) run.flow = reloaded;
     void this.drive(run);
     return run;
   }

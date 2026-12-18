@@ -94,3 +94,11 @@ test('flow steps are logged as the flow, hand-made calls on its session as the a
   assert.deepEqual(run.log.map(entry => [entry.actor, entry.op]), [['flow', 'page.navigate'], ['agent', 'interact.click']]);
   assert.equal(readFileSync(new URL('./flows.mjs', import.meta.url), 'utf8').includes("actor: 'flow'"), true);
 });
+
+test('a flows result starts with the bot/agent line; other results do not', async () => {
+  const { actorLine, renderBrowser } = await import('./render.mjs');
+  const value = { operation: 'flows.status', data: { runs: [{ flow: 'receita-cnpj', state: 'succeeded', actors: { flow: 13, agent: 1 } }], batch: { flow: 'receita-cnpj', state: 'running', item: { index: 3, total: 9 }, counts: { succeeded: 2, skipped: 0, retried: 1 } } }, imageRefs: [] };
+  assert.equal(actorLine(value), '[bot] lote receita-cnpj: running, item 3/9, 2 ok, 0 pulados, 1 repetidos\n[bot] receita-cnpj: succeeded, 13 passos do fluxo · [agente] 1 ações à mão\n');
+  assert.match(renderBrowser({}, value)[0].text, /^\[bot\] lote/);
+  assert.equal(actorLine({ operation: 'page.navigate', data: {} }), '');
+});
