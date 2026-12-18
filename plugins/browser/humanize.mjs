@@ -90,67 +90,80 @@ const inside = (box, p) => p.x > box.x && p.y > box.y && p.x < box.x + box.width
  * the target cannot be verified at the chosen point, so the caller uses the plain click.
  * `state.mouse` keeps the last pointer position across calls of one page.
  */
-export async function humanClick({ page, handle, random, sleep, state = {}, button = 'left', clickCount = 1 }) {
+export async function humanClick({ page, handle, random, sleep, state = {}, button = 'left', clickCount = 1, deadline = Infinity, now = () => Date.now() }) {
+  // Each mouse.move is a browser round trip (tens of ms on Firefox BiDi): the path and the pauses
+  // shrink against the real clock so the whole click ends before `deadline`, never after.
+  const budget = () => deadline - now();
+  const nap = async ms => { const left = budget(); if (left > 400) await sleep(Math.min(ms, Math.floor((left - 400) / 4))); };
   await handle.scrollIntoViewIfNeeded?.().catch?.(() => {});
   const box = await handle.boundingBox();
   if (!box || box.width < 2 || box.height < 2) return false;
   const target = pickPoint(random, box);
   const start = state.mouse ?? { x: Math.max(1, target.x - 150 - random() * 250), y: Math.max(1, target.y + (random() - 0.3) * 200) };
   const travel = async (from, to) => {
-    const steps = 12 + Math.floor(random() * 19);
-    for (const point of bezierPath(random, from, to, steps)) {
+    const steps = budget() < 2500 ? 4 + Math.floor(random() * 4) : 12 + Math.floor(random() * 19);
+    for (const [i, point] of bezierPath(random, from, to, steps).entries()) {
+      // Out of time: jump to the end of the path (the press point itself is never skipped).
+      if (budget() < 1200 && i < steps - 1) continue;
       await page.mouse.move(point.x, point.y);
-      await sleep(lognormal(random, TIMING.moveStep));
+      await nap(lognormal(random, TIMING.moveStep));
     }
     state.mouse = { ...to };
   };
   let from = start;
-  if (random() < 0.2) {
+  if (random() < 0.2 && budget() > 3000) {
     // Pass near the target first, never pressing: 10–40 px outside one side of the box.
     const gap = 10 + random() * 30, side = Math.floor(random() * 4);
     const near = side === 0 ? { x: box.x - gap, y: target.y } : side === 1 ? { x: box.x + box.width + gap, y: target.y } : side === 2 ? { x: target.x, y: box.y - gap } : { x: target.x, y: box.y + box.height + gap };
     await travel(from, near);
-    await sleep(lognormal(random, TIMING.nearMiss));
+    await nap(lognormal(random, TIMING.nearMiss));
     from = near;
   }
   await travel(from, target);
-  await sleep(lognormal(random, TIMING.beforeClick));
+  await nap(lognormal(random, TIMING.beforeClick));
   // Verify, in the target's own frame, that the topmost element at the point is the target (or
   // inside it), and that the box did not move meanwhile.
-  const now = await handle.boundingBox();
-  if (!now || !inside(now, target)) return false;
+  const settled = await handle.boundingBox();
+  if (!settled || !inside(settled, target)) return false;
   // The point relative to the box maps onto the element's own client rect inside its frame, at
   // any iframe depth (borders and padding included), without summing frame offsets.
   const hit = await handle.evaluate((element, rel) => {
     const rect = element.getBoundingClientRect();
     const found = document.elementFromPoint(rect.x + rel.x * rect.width, rect.y + rel.y * rect.height);
     return Boolean(found && (found === element || element.contains(found)));
-  }, { x: (target.x - now.x) / now.width, y: (target.y - now.y) / now.height });
+  }, { x: (target.x - settled.x) / settled.width, y: (target.y - settled.y) / settled.height });
   if (!hit) return false;
   for (let i = 0; i < clickCount; i++) {
     await page.mouse.down({ button });
-    await sleep(lognormal(random, TIMING.press));
+    await nap(lognormal(random, TIMING.press));
     await page.mouse.up({ button });
-    if (i + 1 < clickCount) await sleep(lognormal(random, { medianMs: 110, sigma: 0.2, minMs: 70, maxMs: 160 }));
+    if (i + 1 < clickCount) await nap(lognormal(random, { medianMs: 110, sigma: 0.2, minMs: 70, maxMs: 160 }));
   }
   return true;
 }
 
 /**
  * Types `value` into `handle` key by key with log-normal gaps. The field is focused by a human
- * click when possible and emptied first. Delays shrink to fit `budgetMs` (the action budget), so
- * a long value never times out: it is typed faster instead.
+ * click when possible and emptied first. Everything runs against the real clock: the click gets
+ * at most 40% of the budget, and each gap shrinks to what is left for the remaining keys (a key
+ * costs a browser round trip, measured as it goes), so a long value or a slow browser is typed
+ * faster instead of timing out.
  */
-export async function humanType({ page, handle, random, sleep, state = {}, value, budgetMs = 5000 }) {
-  if (!(await humanClick({ page, handle, random, sleep, state }))) await handle.click();
+export async function humanType({ page, handle, random, sleep, state = {}, value, budgetMs = 5000, now = () => Date.now() }) {
+  const start = now();
+  const deadline = start + budgetMs - 800; // margin for the worker's own reply
+  if (!(await humanClick({ page, handle, random, sleep, state, deadline: start + budgetMs * 0.4, now }))) await handle.click();
   await handle.fill('');
   const chars = [...String(value)];
-  const delays = chars.map(() => lognormal(random, TIMING.key));
-  const room = Math.max(0, budgetMs - 1500); // the click and the fill above, with margin
-  const total = delays.reduce((sum, ms) => sum + ms, 0);
-  const scale = total > room && total > 0 ? room / total : 1;
+  let typed = 0, cost = 0;
   for (let i = 0; i < chars.length; i++) {
+    const before = now();
     await page.keyboard.type(chars[i]);
-    if (i + 1 < chars.length) await sleep(Math.floor(delays[i] * scale));
+    cost += now() - before; typed += 1;
+    if (i + 1 === chars.length) break;
+    const keysLeft = chars.length - typed;
+    const spare = deadline - now() - keysLeft * (cost / typed);
+    const gap = Math.min(lognormal(random, TIMING.key), Math.max(0, Math.floor(spare / keysLeft)));
+    if (gap > 0) await sleep(gap);
   }
 }

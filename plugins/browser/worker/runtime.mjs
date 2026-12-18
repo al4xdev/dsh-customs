@@ -187,7 +187,7 @@ export class BrowserRuntime {
       case 'interact.click': return this.targetAction(targetRecord, args.target, async target => {
         // humanize: curved path, a random point inside the target, log-normal pauses; it falls
         // back to the plain click whenever the point cannot be verified as the target.
-        if (args.humanize && await humanClick({ ...this.human(targetRecord, args), handle: target, button: args.button, clickCount: args.clickCount })) return;
+        if (args.humanize && await humanClick({ ...this.human(targetRecord, args), handle: target, button: args.button, clickCount: args.clickCount, deadline: Date.now() + (args.timeoutMs ?? this.config.limits.actionMs) - 800 })) return;
         return target.click({ button: args.button, clickCount: args.clickCount, timeout: args.timeoutMs });
       });
       case 'interact.fill': return this.targetAction(targetRecord, args.target, target => (args.humanize

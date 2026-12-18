@@ -82,7 +82,14 @@ test('humanized typing types the exact value key by key, with varying gaps that 
   assert.deepEqual(handle.calls.find(call => Array.isArray(call)), ['fill', '']);
   const keyGaps = gaps.slice(-13);
   assert.ok(new Set(keyGaps).size >= 10, 'gaps vary');
-  const tight = [];
-  await humanType({ page: fakePage(), handle: fakeHandle({ x: 10, y: 10, width: 200, height: 30 }), random: rng(11), sleep: async ms => tight.push(ms), value: 'x'.repeat(200), budgetMs: 5000 });
-  assert.ok(tight.slice(-199).reduce((a, b) => a + b, 0) <= 3500, 'a long value is typed faster, not timed out');
+  // A slow browser: each move and key costs a round trip. Everything must end inside the budget.
+  for (const seed of [1, 2, 3, 4, 5]) {
+    const clock = { t: 0 };
+    const slow = fakePage();
+    for (const kind of ['move', 'down', 'up']) { const real = slow.mouse[kind]; slow.mouse[kind] = async (...a) => { clock.t += 40; return real(...a); }; }
+    const realType = slow.keyboard.type; slow.keyboard.type = async ch => { clock.t += 60; return realType(ch); };
+    await humanType({ page: slow, handle: fakeHandle({ x: 10, y: 10, width: 200, height: 30 }), random: rng(seed), sleep: async ms => { clock.t += ms; }, now: () => clock.t, value: 'x'.repeat(40), budgetMs: 5000 });
+    assert.equal(slow.events.filter(([kind]) => kind === 'key').length, 40);
+    assert.ok(clock.t <= 4300, `seed ${seed}: typed in ${clock.t} ms of a 5000 ms budget`);
+  }
 });
