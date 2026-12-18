@@ -85,19 +85,6 @@ export function bezierPath(random, from, to, steps) {
 
 const inside = (box, p) => p.x > box.x && p.y > box.y && p.x < box.x + box.width && p.y < box.y + box.height;
 
-/** Offset of a frame's viewport inside the page, summed up the frame chain (0,0 for the main frame). */
-async function frameOffset(frame) {
-  let x = 0, y = 0;
-  for (let current = frame; current?.parentFrame?.(); current = current.parentFrame()) {
-    const element = await current.frameElement();
-    const box = await element.boundingBox();
-    await element.dispose?.().catch?.(() => {});
-    if (!box) return null;
-    x += box.x; y += box.y;
-  }
-  return { x, y };
-}
-
 /**
  * Moves the mouse like a hand and clicks inside `handle`. Returns false (nothing clicked) when
  * the target cannot be verified at the chosen point, so the caller uses the plain click.
@@ -132,12 +119,13 @@ export async function humanClick({ page, handle, random, sleep, state = {}, butt
   // inside it), and that the box did not move meanwhile.
   const now = await handle.boundingBox();
   if (!now || !inside(now, target)) return false;
-  const offset = await frameOffset(await handle.ownerFrame?.());
-  if (!offset) return false;
-  const hit = await handle.evaluate((element, point) => {
-    const found = document.elementFromPoint(point.x, point.y);
+  // The point relative to the box maps onto the element's own client rect inside its frame, at
+  // any iframe depth (borders and padding included), without summing frame offsets.
+  const hit = await handle.evaluate((element, rel) => {
+    const rect = element.getBoundingClientRect();
+    const found = document.elementFromPoint(rect.x + rel.x * rect.width, rect.y + rel.y * rect.height);
     return Boolean(found && (found === element || element.contains(found)));
-  }, { x: target.x - offset.x, y: target.y - offset.y });
+  }, { x: (target.x - now.x) / now.width, y: (target.y - now.y) / now.height });
   if (!hit) return false;
   for (let i = 0; i < clickCount; i++) {
     await page.mouse.down({ button });

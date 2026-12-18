@@ -277,6 +277,7 @@ export class FlowRunner {
       await new Promise(wake => {
         const done = () => { clearTimeout(timer); this.waiters.delete(done); wake(); };
         const timer = setTimeout(done, left);
+        timer.unref?.();
         this.waiters.add(done);
       });
     }
@@ -321,17 +322,26 @@ export class FlowRunner {
       if (built.some(other => other.site === site)) fail('INVALID_ARGS', `Two lanes on site "${site}": a batch alternates between different sites, never two at once on one.`);
       if (built.some(other => other.path === path)) fail('INVALID_ARGS', `Two lanes write the same output ${relative(this.store.root, path)}.`);
       const done = new Set();
+      // Items finished on this output by an earlier batch still count for minGapMs and
+      // maxPerHour: a resume must not reset the site's pacing.
+      const past = [];
       try {
         for (const line of (await readFile(path, 'utf8')).split('\n')) {
           if (!line.trim()) continue;
-          try { const entry = JSON.parse(line); if (entry.state === 'succeeded' && entry.inputs) done.add(itemKey(entry.inputs)); } catch { /* a torn last line */ }
+          try {
+            const entry = JSON.parse(line);
+            if (entry.state === 'succeeded' && entry.inputs) done.add(itemKey(entry.inputs));
+            if (['succeeded', 'skipped'].includes(entry.state) && Date.parse(entry.at)) past.push(Date.parse(entry.at));
+          } catch { /* a torn last line */ }
         }
       } catch (error) { if (error.code !== 'ENOENT') throw error; }
+      const nowMs = this.now();
+      const recent = past.filter(at => at > nowMs - HOUR_MS && at <= nowMs).sort((a, b) => a - b);
       const defaults = flow.defaults ?? {};
       built.push({
         name: lane.name, site, items: checked, path, done, index: 0,
         pace: pace ?? defaults.pace ?? DEFAULT_PACE, minGapMs: defaults.minGapMs ?? 0, maxPerHour: defaults.maxPerHour ?? DEFAULT_MAX_PER_HOUR,
-        counts: { succeeded: 0, skipped: 0, reused: 0, retried: 0 }, lastAt: undefined, recent: [],
+        counts: { succeeded: 0, skipped: 0, reused: 0, retried: 0 }, lastAt: recent.at(-1), recent,
       });
     }
     if (total > MAX_BATCH_ITEMS) fail('INVALID_ARGS', `A batch takes at most ${MAX_BATCH_ITEMS} items across its lanes.`);
@@ -401,6 +411,7 @@ export class FlowRunner {
         while (['failed', 'waiting_human'].includes(run.state) && !stopped()) {
           batch.state = 'paused'; this.changed();
           await this.until(run, state => !['failed', 'waiting_human'].includes(state), stopped);
+          if (!stopped()) { batch.state = 'running'; this.changed(); }
           await this.until(run, state => state !== 'running', stopped);
         }
         if (stopped()) return;
@@ -408,10 +419,13 @@ export class FlowRunner {
         lane.lastAt = this.now(); lane.recent.push(lane.lastAt);
         const succeeded = run.state === 'succeeded';
         lane.counts[succeeded ? 'succeeded' : 'skipped'] += 1;
-        const entry = { at: new Date().toISOString(), flow: lane.name, inputs: item, state: succeeded ? 'succeeded' : 'skipped', runId: run.runId, ...(succeeded ? { output: run.out } : { failure: run.failure ? { code: run.failure.code, message: run.failure.message.slice(0, 500) } : { code: 'CANCELLED' } }) };
+        const entry = { at: new Date(lane.lastAt).toISOString(), flow: lane.name, inputs: item, state: succeeded ? 'succeeded' : 'skipped', runId: run.runId, ...(succeeded ? { output: run.out } : { failure: run.failure ? { code: run.failure.code, message: run.failure.message.slice(0, 500) } : { code: 'CANCELLED' } }) };
         await appendFile(lane.path, `${JSON.stringify(entry)}\n`);
         lane.index += 1;
         this.changed();
+        for (const other of batch.lanes) {
+          while (other.index < other.items.length && other.done.has(itemKey(other.items[other.index]))) { other.counts.reused += 1; other.index += 1; }
+        }
         if (batch.lanes.some(other => other.index < other.items.length)) await this.nap(lognormal(batch.random, lane.pace), stopped);
       }
       batch.state = 'succeeded';
@@ -602,7 +616,7 @@ export class FlowRunner {
       sessionOpen: Boolean(run.sessionId),
       next: run.sessionId
         ? 'Fix the step in the YAML (flows.get, then flows.save) and resume here with flows.continue {runId, reload:true}; or flows.cancel.'
-        : 'The session is gone: fix the YAML and start again with flows.run.',
+        : (run.batchId ? 'The session is gone: fix the YAML, then flows.continue {runId, reload:true}, or skip the item with flows.cancel {runId}.' : 'The session is gone: fix the YAML and start again with flows.run.'),
     };
     this.note(run, { event: run.state, step: run.failure.step, code: run.failure.code, message: run.failure.message.slice(0, 300) });
     if (run.state === 'failed') await this.store.journal({ flow: run.name, step: run.failure.step, op: run.failure.op, code: run.failure.code, message: run.failure.message.slice(0, 500), url: run.lastUrl });
@@ -653,8 +667,8 @@ export class FlowRunner {
     const busy = () => pick().some(run => run.state === 'running') || (!runId && ['running', 'pacing'].includes(this.batch?.state));
     if (waitMs > 0 && busy()) {
       await new Promise(wake => {
+        const done = () => { clearTimeout(timer); this.waiters.delete(done); wake(); };
         const timer = setTimeout(done, waitMs);
-        function done() { clearTimeout(timer); wake(); }
         this.waiters.add(done);
       });
     }
@@ -663,7 +677,12 @@ export class FlowRunner {
 
   batchView() { return this.batch ? batchView(this.batch) : undefined; }
 
-  dispose() { for (const run of this.runs.values()) { clearTimeout(run.handoffTimer); if (run.state === 'running') run.controller.abort(); } }
+  dispose() {
+    // Stop the batch too and wake every sleeper (nap, status), or a pause keeps the process alive.
+    if (this.batch && ACTIVE_BATCH.has(this.batch.state)) { this.batch.state = 'cancelled'; this.batch.finishedAt = new Date().toISOString(); }
+    for (const run of this.runs.values()) { clearTimeout(run.handoffTimer); if (run.state === 'running') run.controller.abort(); }
+    this.changed();
+  }
 }
 
 /** What a run shows: never the controller, the flow object, or more than the log tail. */

@@ -409,3 +409,54 @@ steps:
   assert.equal(click.args.humanize, undefined, 'a step can turn humanize off');
   assert.ok(checkFlow({ steps: [{ op: 'page.wait', chance: 2 }], defaults: { pace: { sigma: 1 } } }).some(p => /chance/.test(p)));
 });
+
+// Regressions found by the lanes critic (2026-12-18).
+test('a resumed batch keeps the site pacing of the earlier one, and wastes no pause on a reused tail', async () => {
+  const capped = RECEITA.replace('description: Situacao cadastral de um CNPJ', 'description: capped\ndefaults: { maxPerHour: 1 }');
+  const { runner, clock } = await lanesSetup({ extraFlows: { capped } });
+  await runner.startBatch({ lanes: [{ name: 'capped', items: urls('a'), output: 'cap' }] });
+  await settleBatch(runner, ['succeeded']);
+  clock.sleeps.length = 0;
+  await runner.startBatch({ lanes: [{ name: 'capped', items: urls('a', 'b'), output: 'cap' }] });
+  await settleBatch(runner, ['succeeded'], view => view.counts.succeeded === 1);
+  assert.ok(clock.sleeps.some(ms => ms > 3_000_000), `the hourly ceiling carried over: ${clock.sleeps}`);
+
+  const tail = await lanesSetup();
+  await tail.runner.startBatch({ lanes: [{ name: 'receita', items: urls('b'), output: 'tail' }] });
+  await settleBatch(tail.runner, ['succeeded']);
+  tail.clock.sleeps.length = 0;
+  await tail.runner.startBatch({ lanes: [{ name: 'receita', items: urls('a', 'b'), output: 'tail' }] });
+  const done = await settleBatch(tail.runner, ['succeeded'], view => view.counts.succeeded === 1);
+  assert.equal(done.counts.reused, 1);
+  assert.deepEqual(tail.clock.sleeps, [], 'no pace nap after the last real item');
+});
+
+test('status polls leave no waiter; dispose stops a pausing batch and wakes its sleeper', async () => {
+  const { runner } = await lanesSetup({ sleepReal: true });
+  const batch = await runner.startBatch({ lanes: [{ name: 'receita', items: urls('a', 'b') }], pace: { medianMs: 60000, minMs: 60000, maxMs: 60000 } });
+  await settleBatch(runner, ['running'], view => view.counts.succeeded === 1);
+  await sleep(20);
+  const before = runner.waiters.size;
+  for (let i = 0; i < 5; i++) await runner.status(undefined, 10);
+  assert.equal(runner.waiters.size, before);
+  runner.dispose();
+  await sleep(20);
+  assert.equal(runner.batchView().state, 'cancelled');
+  assert.equal(runner.waiters.size, 0);
+  assert.equal(batch.state, 'cancelled');
+});
+
+test('after flows.continue the batch reads running again, not paused', async () => {
+  let release; const gate = new Promise(wake => (release = wake)); let failOnce = true;
+  const { runner } = await hooked(async input => {
+    if (input.operation === 'observe.text' && failOnce) { failOnce = false; throw new BrowserError('POLICY_DENIED', 'nope'); }
+    if (input.operation === 'observe.text') await gate;
+  });
+  await runner.startBatch({ lanes: [{ name: 'receita', items: [{ url: 'https://a.test/' }] }] });
+  const paused = await settleBatch(runner, ['paused']);
+  await runner.resume(paused.runId);
+  await sleep(30);
+  assert.equal(runner.batchView().state, 'running');
+  release();
+  assert.equal((await settleBatch(runner, ['succeeded', 'failed'])).state, 'succeeded');
+});
