@@ -257,8 +257,8 @@ export class FlowRunner {
     const { descriptor } = await validateCall(input, { config: this.config });
     if (descriptor.sensitive) fail('POLICY_DENIED', `${op} with these arguments needs the owner's approval; a flow cannot run it unattended.`);
     const result = await this.invoke(input, run.controller.signal, `${run.runId}:${++run.calls}`);
-    if (op === 'session.open') run.sessionId = result.refs?.sessionId ?? result.data?.sessionId;
-    if (op === 'session.close') run.sessionId = undefined;
+    if (op === 'session.open') { run.sessionId = result.refs?.sessionId ?? result.data?.sessionId; run.headed = args.headless === false; }
+    if (op === 'session.close') { run.sessionId = undefined; run.headed = false; }
     const url = result.data?.url ?? (op === 'page.navigate' ? args.url : undefined);
     if (typeof url === 'string' && /^https?:/.test(url)) run.lastUrl = url;
     return result;
@@ -333,10 +333,14 @@ export class FlowRunner {
     }
     const target = url ? render(url, { inputs: run.inputs, out: run.out }) : run.lastUrl;
     // Headed mode is a browser-wide setting: the headless session closes first (its cookies are
-    // saved: agent profile), then the same URL opens in a visible window for the owner.
-    if (run.sessionId) await this.call(run, 'session.close');
-    await this.call(run, 'session.open', { profile: 'agent', headless: false });
-    if (target) await this.call(run, 'page.navigate', { url: target, waitUntil: 'domcontentloaded' });
+    // saved: agent profile), then the same URL opens in a visible window for the owner. When the
+    // window is already visible the run just pauses in place: reopening would discard what the
+    // flow filled in (a later handoff that asks the owner to press a captcha-guarded button).
+    if (!(run.headed && run.sessionId)) {
+      if (run.sessionId) await this.call(run, 'session.close');
+      await this.call(run, 'session.open', { profile: 'agent', headless: false });
+      if (target) await this.call(run, 'page.navigate', { url: target, waitUntil: 'domcontentloaded' });
+    } else if (url) await this.call(run, 'page.navigate', { url: target, waitUntil: 'domcontentloaded' });
     run.state = 'waiting_human';
     run.handoff = { message: render(message, { inputs: run.inputs, out: run.out }), url: target, since: new Date().toISOString() };
     run.handoffTimer = setTimeout(() => {

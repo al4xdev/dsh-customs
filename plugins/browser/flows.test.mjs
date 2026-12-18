@@ -120,6 +120,34 @@ test('a captcha hands off to a visible window and continue resumes after it', as
   assert.deepEqual(run.output, { situacao: 'ATIVA' });
 });
 
+test('a second handoff in an already visible window pauses in place instead of reopening the page', async () => {
+  const { runner, browser, store } = await setup();
+  await store.save('botao', `
+steps:
+  - op: session.open
+  - op: page.navigate
+    args: { url: "https://example.test/form" }
+  - handoff: { message: abrindo a janela }
+  - op: interact.fill
+    args: { target: { kind: role, role: textbox, name: CNPJ }, value: "123" }
+  - handoff: { message: clique Consultar }
+  - op: observe.text
+    args: { target: { kind: testId, value: situacao } }
+`);
+  const { runId } = await runner.start('botao', {});
+  let run = await settle(runner, runId);
+  assert.equal(run.handoff.message, 'abrindo a janela');
+  await runner.resume(runId);
+  run = await settle(runner, runId);
+  assert.equal(run.handoff.message, 'clique Consultar');
+  const ops = browser.calls.map(call => call.operation);
+  assert.equal(ops.filter(op => op === 'session.open').length, 2, 'only the first handoff switches to a visible window');
+  assert.equal(ops.at(-1), 'interact.fill', 'the filled form is left as it is for the owner');
+  await runner.resume(runId);
+  run = await settle(runner, runId, ['succeeded', 'failed']);
+  assert.equal(run.state, 'succeeded');
+});
+
 test('a failed step keeps the session, journals, and resumes at that step after an edit', async () => {
   const { runner, browser, store, root } = await setup({ failOnce: input => input.operation === 'observe.text' && input.args.target.value === 'situacao' });
   const { runId } = await runner.start('receita', { url: 'https://example.test/cnpj' });
