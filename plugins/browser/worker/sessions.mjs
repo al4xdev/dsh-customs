@@ -81,6 +81,12 @@ export class SessionManager {
     const downloads = args.downloads === true || args.acceptDownloads === true;
     if (downloads && !this.config.allowDownloads) fail('POLICY_DENIED', 'Downloads are disabled by browser policy.');
     options.acceptDownloads = downloads;
+    // Look like a regular Brazilian Chrome: hCaptcha and the Receita portals weigh locale,
+    // timezone, UA and Accept-Language when they decide a session is a bot. Emulation args win.
+    options.locale ??= 'pt-BR';
+    options.timezoneId ??= 'America/Sao_Paulo';
+    options.userAgent ??= 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36';
+    options.extraHTTPHeaders = { 'Accept-Language': 'pt-BR,pt;q=0.9,en;q=0.8', ...options.extraHTTPHeaders };
     return options;
   }
   checkViewport(viewport, dpr = 1) {
@@ -103,6 +109,10 @@ export class SessionManager {
       if (!browserType || !['chromium', 'firefox', 'webkit'].includes(engine)) fail('UNSUPPORTED_CAPABILITY', 'Browser engine is not available.');
       const launch = { headless };
       if (engine === 'chromium') launch.chromiumSandbox = true;
+      // Without this the browser announces navigator.webdriver = true, and portals with bot
+      // detection (Receita's hCaptcha token check) answer "Comportamento de Robô" even in a
+      // visible window with a real human clicking.
+      launch.args = ['--disable-blink-features=AutomationControlled'];
       const launchTemp = engine === 'chromium' && !headless ? shortTempDir() : null;
       if (launchTemp) launch.env = { ...process.env, TMPDIR: launchTemp };
       let browser;
