@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
-import { mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir, userInfo } from 'node:os';
+import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { loadRuntime } from '../deps.mjs';
 import { fail } from '../errors.mjs';
 
@@ -24,6 +24,58 @@ export function shortTempDir(current = tmpdir(), bases = ['/tmp', process.env.XD
   return null;
 }
 const removeTempDir = dir => { if (dir) try { rmSync(dir, { recursive: true, force: true }); } catch { /* best effort */ } };
+// The system-Firefox profile is ours alone: Playwright overwrites a profile's user.js with ~90
+// automation prefs (no session restore, updates off, tracking protection off) on every launch.
+// So it never opens a profile the user's Firefox lists, nor a non-empty folder we did not make.
+const PROFILE_MARKER = '.dsh-browser-profile';
+const FIREFOX_ROOTS = home => [
+  join(home, 'snap', 'firefox', 'common', '.mozilla', 'firefox'),
+  join(home, '.mozilla', 'firefox'),
+  join(home, '.var', 'app', 'org.mozilla.firefox', '.mozilla', 'firefox'),
+];
+const within = (base, target) => { const part = relative(base, target); return part === '' || (!part.startsWith(`..${sep}`) && part !== '..' && !isAbsolute(part)); };
+export function personalFirefoxProfiles(home = userInfo().homedir) {
+  const found = [];
+  for (const root of FIREFOX_ROOTS(home)) {
+    let text;
+    try { text = readFileSync(join(root, 'profiles.ini'), 'utf8'); } catch { continue; }
+    let relativePath = true;
+    for (const line of text.split(/\r?\n/)) {
+      if (line.startsWith('[')) relativePath = true;
+      const [key, ...rest] = line.split('=');
+      const value = rest.join('=').trim();
+      if (key.trim() === 'IsRelative') relativePath = value !== '0';
+      if (key.trim() === 'Path' && value) found.push(relativePath || !isAbsolute(value) ? resolve(root, value) : resolve(value));
+    }
+    found.push(root); // the profiles' parent itself (installs.ini, Crash Reports) is never ours either
+  }
+  return found;
+}
+export function claimSystemFirefoxProfile(dir, home = userInfo().homedir) {
+  if (typeof dir !== 'string' || !isAbsolute(dir)) fail('BROWSER_CONFIG_INVALID', 'systemFirefoxProfile must be an absolute path.');
+  const target = existsSync(dir) ? realpathSync(dir) : resolve(dir);
+  for (const personal of personalFirefoxProfiles(home)) {
+    const canonical = existsSync(personal) ? realpathSync(personal) : personal;
+    if (within(canonical, target) || within(target, canonical)) fail('POLICY_DENIED', 'systemFirefoxProfile is (or holds) a personal Firefox profile; the system-Firefox session only runs on its own dedicated profile.');
+  }
+  if (existsSync(target) && readdirSync(target).length && !existsSync(join(target, PROFILE_MARKER))) fail('POLICY_DENIED', 'systemFirefoxProfile is a non-empty folder this plugin did not create; choose an empty or new path.');
+  mkdirSync(target, { recursive: true, mode: 0o700 });
+  writeFileSync(join(target, PROFILE_MARKER), 'Dedicated profile of the dsh browser plugin (profile "system-firefox"). Not a personal profile.\n');
+  return target;
+}
+/** Launch settings of the system Firefox, separate so tests can see them without a browser. */
+export function systemFirefoxLaunch(options, home = userInfo().homedir) {
+  return {
+    ...options, channel: 'moz-firefox', headless: false,
+    // The worker runs with a private HOME; the snap Firefox needs the real one to start.
+    // Fission off: WebDriver BiDi input does not reach a cross-origin iframe (hCaptcha's
+    // checkbox) with Fission on; measured 2026-12-18 on Firefox 162.
+    env: { ...process.env, HOME: home, MOZ_FORCE_DISABLE_FISSION: '1' },
+  };
+}
+// Under BiDi the system Firefox reports navigator.webdriver = true, and hCaptcha then ignores a
+// real click in silence (measured 2026-12-18). Applied to every page and frame of the context.
+export const HIDE_WEBDRIVER = () => Object.defineProperty(Navigator.prototype, 'webdriver', { get: () => false, configurable: true });
 const contextKeys = ['viewport', 'screen', 'deviceScaleFactor', 'isMobile', 'hasTouch', 'userAgent', 'locale', 'timezoneId', 'colorScheme', 'reducedMotion', 'offline'];
 
 export class SessionManager {
@@ -149,6 +201,7 @@ export class SessionManager {
     const headless = args.headless !== false;
     const options = await this.contextOptions(args, engine);
     if (engine === 'firefox' && options.isMobile) fail('UNSUPPORTED_CAPABILITY', 'Firefox does not support mobile context emulation.');
+    if (args.profile === 'system-firefox') return this.openSystemFirefox(args, options);
     const browser = await this.ensureBrowser(engine, headless);
     const session = { sessionId: `bs_${randomUUID()}`, generation: 1, state: 'starting', context: null, pages: new Map(), settings: { engine, headless, ...options }, originalArgs: structuredClone(args), captures: new Set(), pendingActions: new Set(), idleTimer: null };
     this.sessions.set(session.sessionId, session);
@@ -175,6 +228,39 @@ export class SessionManager {
       session.state = 'failed';
       await session.context?.close().catch(() => {});
       if (![...this.sessions.values()].some(item => item.state === 'ready')) await this.closeBrowser();
+      throw error;
+    }
+  }
+  /** A session on the system's own Firefox: its own process and persistent context, closed with it. */
+  async openSystemFirefox(args, options) {
+    if (!this.config.systemFirefox) fail('POLICY_DENIED', 'The system Firefox profile is administratively disabled.');
+    if ([...this.sessions.values()].some(item => item.settings.profile === 'system-firefox' && ['ready', 'starting', 'replacing'].includes(item.state))) fail('LIMIT_EXCEEDED', 'One system-Firefox session at a time: close the open one first.');
+    const dir = claimSystemFirefoxProfile(this.config.systemFirefoxProfile);
+    const session = { sessionId: `bs_${randomUUID()}`, generation: 1, state: 'starting', context: null, pages: new Map(), settings: { engine: 'firefox', headless: false, ...options, profile: 'system-firefox' }, originalArgs: structuredClone(args), captures: new Set(), pendingActions: new Set(), idleTimer: null };
+    this.sessions.set(session.sessionId, session);
+    try {
+      const library = await this.library();
+      session.context = await library.firefox.launchPersistentContext(dir, systemFirefoxLaunch(options));
+      await session.context.addInitScript(HIDE_WEBDRIVER);
+      if (this.stopping) fail('BACKEND_UNAVAILABLE', 'Browser runtime closed during context startup.');
+      session.context.setDefaultTimeout(this.limits.actionMs ?? 5000);
+      session.context.setDefaultNavigationTimeout(this.limits.navigationMs ?? 30000);
+      session.context.on('page', page => this.registerPage(session, page));
+      session.context.on('close', () => {
+        clearTimeout(session.idleTimer);
+        if (!['closed', 'replacing'].includes(session.state)) session.state = 'closed';
+        for (const page of session.pages.values()) this.onInvalidate(page);
+      });
+      // A persistent context starts with one window; that is the session's page.
+      const first = session.context.pages()[0] ?? await session.context.newPage();
+      const page = this.registerPage(session, first);
+      session.settings.userAgent = await first.evaluate(() => navigator.userAgent);
+      session.state = 'ready';
+      this.touch(session);
+      return { session, page };
+    } catch (error) {
+      session.state = 'failed';
+      await session.context?.close().catch(() => {});
       throw error;
     }
   }
@@ -290,6 +376,7 @@ export class SessionManager {
     const previousGeneration = session.generation;
     const nextArgs = { ...session.originalArgs, ...args };
     delete nextArgs.finalizeFirst;
+    if (nextArgs.profile === 'system-firefox' || session.settings.profile === 'system-firefox') fail('INVALID_ARGS', 'A system-Firefox session is closed and reopened, never replaced.');
     if (nextArgs.profile === 'agent' && session.settings.profile !== 'agent') fail('INVALID_ARGS', 'Open a new session with profile "agent" instead of replacing an isolated one.');
     // A replaced agent context carries its current cookies into the new identity.
     const storageState = session.settings.profile === 'agent' ? await this.storageState(session) : undefined;

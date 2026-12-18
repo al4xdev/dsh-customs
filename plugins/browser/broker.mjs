@@ -381,6 +381,9 @@ export class BrowserBroker {
       try {
         let remoteRequest = request;
         const agentSessions = record.agentSessions ??= new Set();
+        // The system Firefox is a host binary with its own profile folder: a confined worker can
+        // neither reach it nor write the profile, so it is refused up front with the reason.
+        if (request.operation === 'session.open' && request.args.profile === 'system-firefox' && record.policy.mode !== 'danger-full-access') fail('UNSUPPORTED_CAPABILITY', 'profile "system-firefox" needs an unconfined browser worker (sandbox policy danger-full-access).');
         if (request.operation === 'session.open' && request.args.profile === 'agent') {
           remoteRequest = { operation: '__open', args: { publicRequest: request, storageState: await loadAgentState(record.config.agentProfileState) ?? null } };
         }

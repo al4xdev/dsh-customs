@@ -39,7 +39,7 @@ const emulation = {
     customEmulation,
   ],
 };
-const sessionArgs = object({ engine: enumeration(['chromium', 'firefox', 'webkit']), headless: boolean, emulation, downloads: boolean, profile: { ...enumeration(['agent']), description: 'agent: start from the persistent agent profile (cookies/localStorage kept across sessions, including challenges and logins the owner solved by hand in a headless:false window). Omit for an empty isolated context.' } });
+const sessionArgs = object({ engine: enumeration(['chromium', 'firefox', 'webkit']), headless: boolean, emulation, downloads: boolean, profile: { ...enumeration(['agent', 'system-firefox']), description: 'agent: start from the persistent agent profile (cookies/localStorage kept across sessions, including challenges and logins the owner solved by hand in a headless:false window). system-firefox (when the profile enables it): the system\'s installed Firefox on a dedicated persistent profile, headless:false only, firefox engine. Omit for an empty isolated context.' } });
 const sessionData = data({ sessionId: id, generation: integer(), state: string(64), settings: data() }, ['sessionId', 'state']);
 const captureData = data({ captureId: id, state: string(64), scope: enumeration(['page', 'context']) }, ['captureId', 'state']);
 const targetArgs = extra => object({ target: TARGET_SCHEMA, frameId: id, timeoutMs: timeout, ...extra }, ['target']);
@@ -162,7 +162,7 @@ const BASE_REVISION = createHash('sha256').update(JSON.stringify({ api: API_VERS
 export function catalogRevision(config = DEFAULT_CONFIG) {
   return `bc_${createHash('sha256').update(JSON.stringify({ manifest: BASE_REVISION, policy: {
     enabled: config.enabled, allowedEngines: config.allowedEngines, allowCss: config.allowCss, allowDownloads: config.allowDownloads,
-    allowHeaded: config.allowHeaded, agentProfile: config.agentProfile, sensitiveOps: config.sensitiveOps, limits: config.limits, rawRetentionMs: config.rawRetentionMs, deliveryRetentionMs: config.deliveryRetentionMs,
+    allowHeaded: config.allowHeaded, agentProfile: config.agentProfile, systemFirefox: config.systemFirefox, sensitiveOps: config.sensitiveOps, limits: config.limits, rawRetentionMs: config.rawRetentionMs, deliveryRetentionMs: config.deliveryRetentionMs,
   } })).digest('hex').slice(0, 32)}`;
 }
 export const CATALOG_REVISION = catalogRevision(DEFAULT_CONFIG);

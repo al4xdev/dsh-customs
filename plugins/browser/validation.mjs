@@ -111,13 +111,22 @@ function semanticArgs(request, descriptor, config) {
   const args = request.args;
   scanTargets(args, config);
   if (['session.open', 'session.replace'].includes(request.operation)) {
-    if (!config.allowedEngines.includes(args.engine)) fail('POLICY_DENIED', 'Requested engine is not permitted by this profile/project.');
+    if (args.profile !== 'system-firefox' && !config.allowedEngines.includes(args.engine)) fail('POLICY_DENIED', 'Requested engine is not permitted by this profile/project.');
     if (args.downloads && !config.allowDownloads) fail('POLICY_DENIED', 'Downloads are administratively disabled.');
     if (args.headless === false && !config.allowHeaded) fail('POLICY_DENIED', 'Visible browser windows are administratively disabled.');
     if (args.profile === 'agent' && !config.agentProfile) fail('POLICY_DENIED', 'The persistent agent profile is administratively disabled.');
     // The agent profile is a Playwright storage state (cookies, localStorage): the same JSON on
     // Chromium and Firefox. WebKit stays out until it is tried.
     if (args.profile === 'agent' && !['chromium', 'firefox'].includes(args.engine ?? 'chromium')) fail('UNSUPPORTED_CAPABILITY', 'The agent profile is verified for chromium and firefox only.');
+    // The system Firefox is driven over WebDriver BiDi on its own dedicated profile: always a
+    // visible window, always the firefox engine (the profile names it), never the agent profile's
+    // storage state.
+    if (args.profile === 'system-firefox') {
+      if (!config.systemFirefox) fail('POLICY_DENIED', 'The system Firefox profile is administratively disabled.');
+      if ((args.engine ?? 'firefox') !== 'firefox') fail('INVALID_ARGS', 'profile "system-firefox" runs on the firefox engine.');
+      if (args.headless !== false) fail('INVALID_ARGS', 'profile "system-firefox" needs headless:false (a visible window).');
+      if (!config.allowHeaded) fail('POLICY_DENIED', 'Visible browser windows are administratively disabled.');
+    }
     const emulation = args.emulation;
     if (emulation?.viewport) {
       checkBudget(emulation.viewport.width, config.limits.viewportWidth, 'Viewport width');
@@ -211,6 +220,8 @@ export async function validateCall(input, { config = DEFAULT_CONFIG } = {}) {
     if (!validate(input.args)) fail('INVALID_ARGS', `Arguments do not match the exact ${input.operation} schema. Inspect ${JSON.stringify({ operation: 'describe', path: input.operation, args: {} })}; its example includes required fields. Unknown fields/types are not removed or coerced.`, { fieldErrors: validate.errors.slice(0, 8).map(error => ({ path: error.instancePath.slice(0, 256), keyword: error.keyword })) });
   }
   const defaults = operationDefaults(descriptor, config);
+  // The system-Firefox profile is a firefox session whatever engine comes first in the config.
+  if (input.args?.profile === 'system-firefox' && defaults.engine !== undefined) defaults.engine = 'firefox';
   const request = { ...input, args: mergeDefaults(input.args, defaults) };
   targetDefaults(request.args);
   if (!META.has(input.operation)) {

@@ -109,6 +109,8 @@ export function install(ctx, profile = {}) {
         } else if (request.operation.startsWith('flows.')) {
           value = response(request, context, await flowCall(request, exec, settings.config));
         } else {
+          // A hand-made call on a flow run's session goes into that run's log as the agent's.
+          if (request.sessionId && exec.agent?.session) runners.get(broker.owner(exec.agent).ownerId)?.agentAction(request.sessionId, request.operation);
           const result = await broker.invoke(input, exec);
           effectiveConfig = result.record.config;
           if (request.operation === 'files.upload' && result.record.stagingCleanupPending) result.value.warnings.push({ code: 'STAGING_RETAINED', message: 'Authorized upload completed; managed staging remains reserved until native policy permits cleanup.' });

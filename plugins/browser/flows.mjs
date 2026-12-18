@@ -244,10 +244,19 @@ export class FlowRunner {
     return run;
   }
 
+  // actor: who did it. "flow" is a step of the saved flow (automatic); "agent" is a call the
+  // agent made by hand on the run's session (self-healing), so the owner can tell them apart.
   note(run, entry) {
-    run.log.push({ at: new Date().toISOString(), ...entry });
+    run.log.push({ at: new Date().toISOString(), actor: 'flow', ...entry });
     if (run.log.length > LOG_TAIL) run.log.splice(0, run.log.length - LOG_TAIL);
     this.changed();
+  }
+
+  /** A tool call the agent made on a session a run owns: logged in that run as the agent's. */
+  agentAction(sessionId, operation) {
+    if (!sessionId) return;
+    const run = [...this.runs.values()].find(item => item.sessionId === sessionId);
+    if (run) this.note(run, { actor: 'agent', op: operation });
   }
 
   async call(run, op, args = {}) {

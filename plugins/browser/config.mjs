@@ -28,6 +28,12 @@ export const DEFAULT_CONFIG = freeze({
   // worker never needs write access outside its artifact root.
   agentProfile: false,
   agentProfileState: join(homedir(), '.local', 'share', 'dsh-browser', 'agent-profile', 'storage-state.json'),
+  // profile "system-firefox": the system's own Firefox (Playwright channel moz-firefox), on a
+  // dedicated persistent profile, never a personal one (Playwright rewrites a profile's user.js
+  // with automation prefs). Off by default; it needs an unconfined worker. The default lives
+  // under ~/snap/firefox/common because a snap Firefox sees nothing else of the home.
+  systemFirefox: false,
+  systemFirefoxProfile: join(homedir(), 'snap', 'firefox', 'common', 'dsh-browser-profile'),
   sensitiveOps: 'ask',
   rawRetentionMs: 86400000,
   deliveryRetentionMs: 604800000,
@@ -60,9 +66,13 @@ function validateSection(section, label, project = false) {
   object(section, label);
   for (const [key, value] of Object.entries(section)) {
     if (!PROFILE_FIELDS.has(key)) fail('BROWSER_CONFIG_INVALID', `Unknown ${label} field: ${key}.`);
+    if (project && key === 'systemFirefoxProfile') fail('BROWSER_CONFIG_INVALID', 'systemFirefoxProfile is an administrative setting, not a project override.');
+    if (key === 'systemFirefoxProfile' && (typeof value !== 'string' || !isAbsolute(value) || value.includes('\0') || value.length > 4096)) {
+      fail('BROWSER_CONFIG_INVALID', 'systemFirefoxProfile must be an administrative absolute path.');
+    }
     if (project && key === 'agentProfileState') fail('BROWSER_CONFIG_INVALID', 'agentProfileState is an administrative setting, not a project override.');
     if (project && key === 'browserCache') fail('BROWSER_CONFIG_INVALID', 'browserCache is an administrative setting, not a project override.');
-    if (['enabled', 'allowCss', 'allowDownloads', 'allowHeaded', 'agentProfile'].includes(key) && typeof value !== 'boolean') {
+    if (['enabled', 'allowCss', 'allowDownloads', 'allowHeaded', 'agentProfile', 'systemFirefox'].includes(key) && typeof value !== 'boolean') {
       fail('BROWSER_CONFIG_INVALID', `${label}.${key} must be boolean.`);
     }
     if (key === 'allowedEngines') {
@@ -101,7 +111,7 @@ export function normalizeConfig(profile = {}, project = {}) {
     allowedEngines: [...(profile.allowedEngines ?? DEFAULT_CONFIG.allowedEngines)],
     limits: { ...DEFAULT_CONFIG.limits, ...profile.limits },
   };
-  for (const name of ['enabled', 'allowCss', 'allowDownloads', 'allowHeaded', 'agentProfile']) {
+  for (const name of ['enabled', 'allowCss', 'allowDownloads', 'allowHeaded', 'agentProfile', 'systemFirefox']) {
     if (project[name] === true && admin[name] === false) fail('BROWSER_CONFIG_INVALID', `Project cannot enable administratively disabled ${name}.`);
   }
   if (project.allowedEngines?.some(engine => !admin.allowedEngines.includes(engine))) fail('BROWSER_CONFIG_INVALID', 'Project cannot add an engine not permitted by its profile.');
