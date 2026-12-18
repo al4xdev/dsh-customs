@@ -19,6 +19,7 @@ import { appendFile, mkdir, readFile, readdir, rename, writeFile } from 'node:fs
 import { join, relative, resolve, sep } from 'node:path';
 import { BrowserError, fail } from './errors.mjs';
 import { validateCall } from './validation.mjs';
+import { checkPace, lognormal, newSeed, rng } from './humanize.mjs';
 
 export const FLOWS_DIR = join('.dsh', 'browser-flows');
 const NAME = /^[a-z0-9][a-z0-9-]{0,63}$/;
@@ -31,7 +32,15 @@ const HANDOFF_WAIT_MS = 30 * 60 * 1000;
 // Batches: one flow over a list of inputs, results as JSON lines under the flows directory.
 export const BATCH_DIR = 'batches';
 const MAX_BATCH_ITEMS = 200;
-const BATCH_PAUSE_MS = 1000;
+const MAX_LANES = 4;
+// Between two items of a batch: short and irregular. The per-site breathing room comes from
+// alternating lanes (the other site's run is this site's pause), not from long waits (owner,
+// 2026-12-18: "só alternar, assim a gente cria uma latência").
+export const DEFAULT_PACE = Object.freeze({ medianMs: 2500, sigma: 0.6, minMs: 800, maxMs: 12000 });
+const DEFAULT_MAX_PER_HOUR = 120;
+const HOUR_MS = 3600000;
+const ACTIVE_BATCH = new Set(['running', 'pacing', 'paused']);
+const HUMANIZED_OPS = new Set(['interact.click', 'interact.fill']);
 // Failures worth one automatic retry with a fresh session (a widget that did not load, a slow
 // page). Anything else pauses the batch for the agent at once.
 const TRANSIENT = new Set(['TIMEOUT', 'DEADLINE_EXCEEDED', 'TARGET_NOT_FOUND', 'EXTRACT_FAILED', 'BACKEND_UNAVAILABLE', 'WORKER_DISCONNECTED', 'STALE_HANDLE', 'STALE_SNAPSHOT']);
@@ -49,7 +58,8 @@ export const FLOW_OPS = new Set([
   'interact.click', 'interact.fill', 'interact.select', 'interact.check', 'interact.press', 'interact.hover', 'interact.scroll',
   'media.screenshot',
 ]);
-const STEP_KEYS = new Set(['id', 'op', 'args', 'extract', 'retry', 'optional', 'note']);
+const STEP_KEYS = new Set(['id', 'op', 'args', 'extract', 'retry', 'optional', 'note', 'pause', 'chance', 'humanize']);
+const DEFAULT_KEYS = new Set(['retry', 'humanize', 'pace', 'minGapMs', 'maxPerHour']);
 const HANDOFF_KEYS = new Set(['message', 'ifTextIncludes', 'url']);
 const EXTRACT_KEYS = new Set(['from', 'regex', 'group', 'trim', 'required']);
 
@@ -59,7 +69,9 @@ const isObject = value => value !== null && typeof value === 'object' && !Array.
 export function checkFlow(flow) {
   const problems = [];
   if (!isObject(flow)) return ['the flow must be a YAML mapping'];
-  for (const key of Object.keys(flow)) if (!['description', 'inputs', 'outputs', 'defaults', 'steps'].includes(key)) problems.push(`unknown top-level key "${key}"`);
+  for (const key of Object.keys(flow)) if (!['description', 'site', 'inputs', 'outputs', 'defaults', 'steps'].includes(key)) problems.push(`unknown top-level key "${key}"`);
+  // site: which website the flow talks to; a batch never runs two lanes of one site.
+  if (flow.site !== undefined && (typeof flow.site !== 'string' || !NAME.test(flow.site))) problems.push('site must match ^[a-z0-9][a-z0-9-]{0,63}$');
   if (flow.description !== undefined && typeof flow.description !== 'string') problems.push('description must be a string');
   if (flow.inputs !== undefined) {
     if (!isObject(flow.inputs)) problems.push('inputs must be a mapping of name -> {description, required, pattern}');
@@ -70,7 +82,17 @@ export function checkFlow(flow) {
     }
   }
   if (flow.outputs !== undefined && (!Array.isArray(flow.outputs) || flow.outputs.some(name => typeof name !== 'string' || !VAR.test(name)))) problems.push('outputs must be a list of field names');
-  if (flow.defaults !== undefined && (!isObject(flow.defaults) || Object.keys(flow.defaults).some(key => key !== 'retry'))) problems.push('defaults accepts only retry');
+  if (flow.defaults !== undefined) {
+    if (!isObject(flow.defaults)) problems.push('defaults must be a mapping');
+    else {
+      for (const key of Object.keys(flow.defaults)) if (!DEFAULT_KEYS.has(key)) problems.push(`defaults: unknown key "${key}" (accepts ${[...DEFAULT_KEYS].join(', ')})`);
+      const d = flow.defaults;
+      if (d.humanize !== undefined && typeof d.humanize !== 'boolean') problems.push('defaults.humanize must be true or false');
+      problems.push(...checkPace(d.pace, 'defaults.pace'));
+      if (d.minGapMs !== undefined && !(Number.isInteger(d.minGapMs) && d.minGapMs >= 0 && d.minGapMs <= HOUR_MS)) problems.push('defaults.minGapMs must be an integer 0..3600000');
+      if (d.maxPerHour !== undefined && !(Number.isInteger(d.maxPerHour) && d.maxPerHour >= 1 && d.maxPerHour <= 3600)) problems.push('defaults.maxPerHour must be an integer 1..3600');
+    }
+  }
   if (!Array.isArray(flow.steps) || flow.steps.length === 0) problems.push('steps must be a non-empty list');
   else if (flow.steps.length > MAX_STEPS) problems.push(`at most ${MAX_STEPS} steps`);
   else flow.steps.forEach((step, index) => {
@@ -91,6 +113,9 @@ export function checkFlow(flow) {
     if (typeof step.op !== 'string' || !FLOW_OPS.has(step.op)) problems.push(`${at}: op must be one of ${[...FLOW_OPS].join(', ')}`);
     if (step.args !== undefined && !isObject(step.args)) problems.push(`${at}: args must be a mapping`);
     if (step.retry !== undefined && (!Number.isInteger(step.retry) || step.retry < 0 || step.retry > 5)) problems.push(`${at}: retry must be an integer 0..5`);
+    if (step.chance !== undefined && !(typeof step.chance === 'number' && step.chance > 0 && step.chance <= 1)) problems.push(`${at}: chance must be a number in (0, 1]`);
+    if (step.humanize !== undefined && typeof step.humanize !== 'boolean') problems.push(`${at}: humanize must be true or false`);
+    problems.push(...checkPace(step.pause, `${at}: pause`));
     if (step.extract !== undefined) {
       if (!isObject(step.extract)) problems.push(`${at}: extract must be a mapping of field -> {from, regex, group, trim, required}`);
       else for (const [field, spec] of Object.entries(step.extract)) {
@@ -225,8 +250,11 @@ export class FlowStore {
  * browser operation exactly like a tool call and returns its canonical result.
  */
 export class FlowRunner {
-  constructor({ invoke, store, config }) {
+  constructor({ invoke, store, config, now = () => Date.now(), sleep }) {
     this.invoke = invoke; this.store = store; this.config = config;
+    // Injectable clock and sleep, so pacing is testable; the default sleep wakes on every
+    // changed() and re-checks its stop condition, so a cancel never waits out a pause.
+    this.now = now; this.sleepImpl = sleep;
     this.runs = new Map();
     this.waiters = new Set();
     this.batch = undefined;
@@ -238,63 +266,132 @@ export class FlowRunner {
     return run.state;
   }
 
+  /** Sleeps up to `ms`; returns early once `stop()` is true (re-checked on every changed()). */
+  async nap(ms, stop = () => false) {
+    if (ms <= 0 || stop()) return;
+    if (this.sleepImpl) return this.sleepImpl(ms);
+    const end = this.now() + ms;
+    while (!stop()) {
+      const left = end - this.now();
+      if (left <= 0) return;
+      await new Promise(wake => {
+        const done = () => { clearTimeout(timer); this.waiters.delete(done); wake(); };
+        const timer = setTimeout(done, left);
+        this.waiters.add(done);
+      });
+    }
+  }
+
   batchPath(output) {
     if (!NAME.test(output)) fail('INVALID_ARGS', 'Batch output must match ^[a-z0-9][a-z0-9-]{0,63}$ (a file name, no path).');
     return join(this.store.dir, BATCH_DIR, `${output}.jsonl`);
   }
 
   /**
-   * One saved flow over a list of inputs, as a background job. Each item is an ordinary run
-   * (same log, actors, handoff). A transient failure is retried once with a fresh session; any
-   * other failure, or a handoff, pauses the batch: the agent fixes the run (flows.continue) or
-   * skips the item (flows.cancel {runId}). Each finished item is one JSON line in `output`; a
-   * new batch with the same output skips the items already succeeded there, so it resumes.
+   * Saved flows over lists of inputs, as one background job. Each lane is one flow (one site)
+   * with its items; the scheduler runs one item at a time, always from the lane that waited the
+   * longest, so sites alternate and each one breathes while the other runs. Each item is an
+   * ordinary run (same log, actors, handoff). A transient failure is retried once with a fresh
+   * session; any other failure, or a handoff, pauses the whole batch (one run at a time, on
+   * purpose): the agent fixes the run (flows.continue) or skips the item (flows.cancel {runId}).
+   * Each finished item is one JSON line in its lane's output, after a header line with the seed;
+   * a new batch with the same outputs skips the items already succeeded there, so it resumes.
    */
-  async startBatch(name, items, { output } = {}) {
-    if (!Array.isArray(items) || !items.length || items.length > MAX_BATCH_ITEMS) fail('INVALID_ARGS', `A batch takes 1 to ${MAX_BATCH_ITEMS} items.`);
-    const { flow } = await this.store.get(name);
-    const checked = items.map((item, index) => {
-      try { return checkInputs(flow, item ?? {}); }
-      catch (error) { fail('INVALID_ARGS', `Batch item ${index + 1}: ${error.message}`); }
-    });
-    if (this.batch && ['running', 'paused'].includes(this.batch.state)) fail('INVALID_STATE', 'A batch is already active for this agent; follow it with flows.status or stop it with flows.cancel {batchId}.');
+  async startBatch({ lanes, pace, seed } = {}) {
+    if (!Array.isArray(lanes) || !lanes.length || lanes.length > MAX_LANES) fail('INVALID_ARGS', `A batch takes 1 to ${MAX_LANES} lanes.`);
+    const paceProblems = checkPace(pace, 'pace');
+    if (paceProblems.length) fail('INVALID_ARGS', paceProblems.join('; '));
+    if (seed !== undefined && !(Number.isInteger(seed) && seed >= 0 && seed < 2 ** 31)) fail('INVALID_ARGS', 'seed must be an integer 0..2147483647.');
+    if (this.batch && ACTIVE_BATCH.has(this.batch.state)) fail('INVALID_STATE', 'A batch is already active for this agent; follow it with flows.status or stop it with flows.cancel {batchId}.');
     if ([...this.runs.values()].some(run => ['running', 'waiting_human'].includes(run.state))) fail('INVALID_STATE', 'A flow run is active for this agent; finish or cancel it before a batch.');
-    const path = this.batchPath(output ?? name);
-    const done = new Set();
-    try {
-      for (const line of (await readFile(path, 'utf8')).split('\n')) {
-        if (!line.trim()) continue;
-        try { const entry = JSON.parse(line); if (entry.state === 'succeeded' && entry.inputs) done.add(itemKey(entry.inputs)); } catch { /* a torn last line */ }
-      }
-    } catch (error) { if (error.code !== 'ENOENT') throw error; }
+    const built = [];
+    let total = 0;
+    for (const [number, lane] of lanes.entries()) {
+      if (!isObject(lane) || typeof lane.name !== 'string') fail('INVALID_ARGS', `Lane ${number + 1} needs a flow name.`);
+      const items = lane.items;
+      if (!Array.isArray(items) || !items.length) fail('INVALID_ARGS', `Lane ${number + 1} (${lane.name}) needs at least one item.`);
+      total += items.length;
+      const { flow } = await this.store.get(lane.name);
+      const checked = items.map((item, index) => {
+        try { return checkInputs(flow, item ?? {}); }
+        catch (error) { fail('INVALID_ARGS', `Batch item ${index + 1} of ${lane.name}: ${error.message}`); }
+      });
+      const site = flow.site ?? lane.name;
+      const path = this.batchPath(lane.output ?? lane.name);
+      if (built.some(other => other.site === site)) fail('INVALID_ARGS', `Two lanes on site "${site}": a batch alternates between different sites, never two at once on one.`);
+      if (built.some(other => other.path === path)) fail('INVALID_ARGS', `Two lanes write the same output ${relative(this.store.root, path)}.`);
+      const done = new Set();
+      try {
+        for (const line of (await readFile(path, 'utf8')).split('\n')) {
+          if (!line.trim()) continue;
+          try { const entry = JSON.parse(line); if (entry.state === 'succeeded' && entry.inputs) done.add(itemKey(entry.inputs)); } catch { /* a torn last line */ }
+        }
+      } catch (error) { if (error.code !== 'ENOENT') throw error; }
+      const defaults = flow.defaults ?? {};
+      built.push({
+        name: lane.name, site, items: checked, path, done, index: 0,
+        pace: pace ?? defaults.pace ?? DEFAULT_PACE, minGapMs: defaults.minGapMs ?? 0, maxPerHour: defaults.maxPerHour ?? DEFAULT_MAX_PER_HOUR,
+        counts: { succeeded: 0, skipped: 0, reused: 0, retried: 0 }, lastAt: undefined, recent: [],
+      });
+    }
+    if (total > MAX_BATCH_ITEMS) fail('INVALID_ARGS', `A batch takes at most ${MAX_BATCH_ITEMS} items across its lanes.`);
+    const chosen = seed ?? newSeed();
     const batch = {
-      batchId: `fb_${randomUUID()}`, name, items: checked, path, state: 'running', index: 0,
-      counts: { succeeded: 0, skipped: 0, reused: 0, retried: 0 }, runId: undefined,
-      startedAt: new Date().toISOString(), finishedAt: undefined, error: undefined,
+      batchId: `fb_${randomUUID()}`, seed: chosen, random: rng(chosen), lanes: built, state: 'running', lane: 0,
+      runId: undefined, pacingUntil: undefined, startedAt: new Date().toISOString(), finishedAt: undefined, error: undefined,
     };
     this.batch = batch;
-    void this.driveBatch(batch, done);
+    void this.driveBatch(batch);
     return batch;
   }
 
-  async driveBatch(batch, done) {
+  /** When a lane may run next: after its minimum gap and under its hourly ceiling. */
+  readyAt(lane, now) {
+    lane.recent = lane.recent.filter(at => at > now - HOUR_MS);
+    const gap = lane.lastAt === undefined ? now : lane.lastAt + lane.minGapMs;
+    const ceiling = lane.recent.length >= lane.maxPerHour ? lane.recent[lane.recent.length - lane.maxPerHour] + HOUR_MS : now;
+    return Math.max(now, gap, ceiling);
+  }
+
+  async driveBatch(batch) {
+    const stopped = () => batch.state === 'cancelled';
     try {
       await mkdir(join(this.store.dir, BATCH_DIR), { recursive: true });
-      for (; batch.index < batch.items.length; batch.index++) {
-        if (batch.state === 'cancelled') return;
-        const item = batch.items[batch.index];
-        if (done.has(itemKey(item))) { batch.counts.reused += 1; continue; }
+      for (const lane of batch.lanes) {
+        await appendFile(lane.path, `${JSON.stringify({ type: 'batch', at: new Date().toISOString(), batchId: batch.batchId, flow: lane.name, site: lane.site, seed: batch.seed, pace: lane.pace })}\n`);
+      }
+      for (;;) {
+        if (stopped()) return;
+        for (const lane of batch.lanes) {
+          while (lane.index < lane.items.length && lane.done.has(itemKey(lane.items[lane.index]))) { lane.counts.reused += 1; lane.index += 1; }
+        }
+        const open = batch.lanes.filter(lane => lane.index < lane.items.length);
+        if (!open.length) break;
+        const now = this.now();
+        // Earliest ready first; on a tie, the lane idle the longest (a lane never run counts as
+        // idle forever): with no gaps configured this alternates the sites item by item.
+        const lane = open.map(item => ({ item, at: this.readyAt(item, now) }))
+          .sort((a, b) => a.at - b.at || (a.item.lastAt ?? -Infinity) - (b.item.lastAt ?? -Infinity))[0].item;
+        const wait = this.readyAt(lane, now) - now;
+        if (wait > 0) {
+          batch.state = 'pacing'; batch.pacingUntil = new Date(Date.now() + wait).toISOString(); this.changed();
+          await this.nap(wait, stopped);
+          if (stopped()) return;
+          batch.state = 'running'; batch.pacingUntil = undefined; this.changed();
+          continue;
+        }
+        batch.lane = batch.lanes.indexOf(lane);
+        const item = lane.items[lane.index];
         let run;
-        const stopped = () => batch.state === 'cancelled';
         for (let attempt = 0; ; attempt++) {
           if (stopped()) return;
-          run = await this.start(batch.name, item, { batch });
+          run = await this.start(lane.name, item, { batch, seed: Math.floor(batch.random() * 2 ** 31) });
           batch.runId = run.runId; this.changed();
           // cancelBatch may have landed while start() awaited: it saw the previous run, not this one.
           if (stopped()) { await this.cancel(run.runId); return; }
           await this.until(run, state => state !== 'running', stopped);
-          if (run.state === 'failed' && attempt === 0 && TRANSIENT.has(run.failure?.code) && batch.state !== 'cancelled') {
-            batch.counts.retried += 1;
+          if (run.state === 'failed' && attempt === 0 && TRANSIENT.has(run.failure?.code) && !stopped()) {
+            lane.counts.retried += 1;
             await this.cancel(run.runId);
             continue;
           }
@@ -306,14 +403,16 @@ export class FlowRunner {
           await this.until(run, state => !['failed', 'waiting_human'].includes(state), stopped);
           await this.until(run, state => state !== 'running', stopped);
         }
-        if (batch.state === 'cancelled') return;
+        if (stopped()) return;
         batch.state = 'running';
+        lane.lastAt = this.now(); lane.recent.push(lane.lastAt);
         const succeeded = run.state === 'succeeded';
-        batch.counts[succeeded ? 'succeeded' : 'skipped'] += 1;
-        const entry = { at: new Date().toISOString(), flow: batch.name, inputs: item, state: succeeded ? 'succeeded' : 'skipped', runId: run.runId, ...(succeeded ? { output: run.out } : { failure: run.failure ? { code: run.failure.code, message: run.failure.message.slice(0, 500) } : { code: 'CANCELLED' } }) };
-        await appendFile(batch.path, `${JSON.stringify(entry)}\n`);
+        lane.counts[succeeded ? 'succeeded' : 'skipped'] += 1;
+        const entry = { at: new Date().toISOString(), flow: lane.name, inputs: item, state: succeeded ? 'succeeded' : 'skipped', runId: run.runId, ...(succeeded ? { output: run.out } : { failure: run.failure ? { code: run.failure.code, message: run.failure.message.slice(0, 500) } : { code: 'CANCELLED' } }) };
+        await appendFile(lane.path, `${JSON.stringify(entry)}\n`);
+        lane.index += 1;
         this.changed();
-        if (batch.index + 1 < batch.items.length) await new Promise(wake => setTimeout(wake, BATCH_PAUSE_MS));
+        if (batch.lanes.some(other => other.index < other.items.length)) await this.nap(lognormal(batch.random, lane.pace), stopped);
       }
       batch.state = 'succeeded';
     } catch (error) {
@@ -327,8 +426,8 @@ export class FlowRunner {
   async cancelBatch(batchId) {
     const batch = this.batch;
     if (!batch || batch.batchId !== batchId) fail('NOT_FOUND', 'No batch with this batchId (only the latest batch is kept).');
-    if (['running', 'paused'].includes(batch.state)) {
-      batch.state = 'cancelled'; batch.finishedAt = new Date().toISOString();
+    if (ACTIVE_BATCH.has(batch.state)) {
+      batch.state = 'cancelled'; batch.finishedAt = new Date().toISOString(); batch.pacingUntil = undefined;
       const run = batch.runId && this.runs.get(batch.runId);
       if (run && ['running', 'waiting_human', 'failed'].includes(run.state)) await this.cancel(run.runId);
       this.changed();
@@ -338,9 +437,9 @@ export class FlowRunner {
 
   changed() { for (const wake of this.waiters) wake(); this.waiters.clear(); }
 
-  async start(name, inputs = {}, { keepSession = false, batch } = {}) {
+  async start(name, inputs = {}, { keepSession = false, batch, seed } = {}) {
     // While a batch is active only the batch starts runs: a manual run would race its browser.
-    if (!batch && this.batch && ['running', 'paused'].includes(this.batch.state)) fail('INVALID_STATE', 'A batch is active for this agent; fix or skip its current run (flows.status), or stop it with flows.cancel {batchId}.');
+    if (!batch && this.batch && ACTIVE_BATCH.has(this.batch.state)) fail('INVALID_STATE', 'A batch is active for this agent; fix or skip its current run (flows.status), or stop it with flows.cancel {batchId}.');
     const { flow } = await this.store.get(name);
     const values = checkInputs(flow, inputs);
     if ([...this.runs.values()].some(run => ['running', 'waiting_human'].includes(run.state))) fail('INVALID_STATE', 'Another flow run is active for this agent; follow it with flows.status or stop it with flows.cancel.');
@@ -349,10 +448,12 @@ export class FlowRunner {
       sessionId: undefined, lastUrl: undefined, keepSession, log: [], failure: undefined, handoff: undefined,
       startedAt: new Date().toISOString(), finishedAt: undefined, controller: new AbortController(), calls: 0,
       ...(batch ? { batchId: batch.batchId } : {}),
+      // Randomness of this run (chance, pause, humanize seeds): from the batch's seed when in one.
+      random: rng(seed ?? newSeed()),
     };
     this.runs.set(run.runId, run);
     while (this.runs.size > MAX_RUNS) {
-      const active = this.batch && ['running', 'paused'].includes(this.batch.state) ? this.batch.batchId : undefined;
+      const active = this.batch && ACTIVE_BATCH.has(this.batch.state) ? this.batch.batchId : undefined;
       const oldest = [...this.runs.values()].find(item => !['running', 'waiting_human'].includes(item.state) && !(active && item.batchId === active && ['failed'].includes(item.state)));
       if (!oldest) break;
       this.runs.delete(oldest.runId);
@@ -425,6 +526,12 @@ export class FlowRunner {
 
   async step(run, step) {
     const retries = step.retry ?? run.flow.defaults?.retry ?? 0;
+    if (step.chance !== undefined) {
+      const draw = run.random();
+      if (draw >= step.chance) { this.note(run, { step: run.index + 1, op: step.op, skipped: 'CHANCE', draw: Math.round(draw * 1000) / 1000 }); return; }
+    }
+    // A short human look at the page before the step; a cancel ends it at once.
+    if (step.pause) await this.nap(lognormal(run.random, step.pause), () => run.controller.signal.aborted || run.state !== 'running');
     for (let attempt = 0; ; attempt++) {
       if (run.controller.signal.aborted) fail('CANCELLED', 'Flow run cancelled.');
       try {
@@ -432,6 +539,9 @@ export class FlowRunner {
         // A flow opens agent-profile sessions unless it says otherwise, so cookies and solved
         // challenges carry from one run (and one handoff) to the next.
         if (step.op === 'session.open' && args.profile === undefined && this.config.agentProfile) args.profile = 'agent';
+        if (HUMANIZED_OPS.has(step.op) && (step.humanize ?? run.flow.defaults?.humanize) === true && args.humanize === undefined) {
+          args.humanize = true; args.humanizeSeed = Math.floor(run.random() * 2 ** 31);
+        }
         const result = await this.call(run, step.op, args);
         const fields = extractFields(result, step.extract);
         Object.assign(run.out, fields);
@@ -540,7 +650,7 @@ export class FlowRunner {
 
   async status(runId, waitMs = 0) {
     const pick = () => (runId ? [this.get(runId)] : [...this.runs.values()].slice(-MAX_RUNS));
-    const busy = () => pick().some(run => run.state === 'running') || (!runId && this.batch?.state === 'running');
+    const busy = () => pick().some(run => run.state === 'running') || (!runId && ['running', 'pacing'].includes(this.batch?.state));
     if (waitMs > 0 && busy()) {
       await new Promise(wake => {
         const timer = setTimeout(done, waitMs);
@@ -574,10 +684,15 @@ export function view(run) {
 }
 
 export function batchView(batch) {
+  const sum = key => batch.lanes.reduce((total, lane) => total + lane.counts[key], 0);
+  const current = batch.lanes[batch.lane] ?? batch.lanes[0];
   return {
-    batchId: batch.batchId, flow: batch.name, state: batch.state,
-    item: { index: Math.min(batch.index + 1, batch.items.length), total: batch.items.length, inputs: batch.items[Math.min(batch.index, batch.items.length - 1)] },
-    counts: batch.counts, runId: batch.runId, output: batch.path, startedAt: batch.startedAt, finishedAt: batch.finishedAt,
+    batchId: batch.batchId, state: batch.state, seed: batch.seed,
+    flow: current.name, item: { index: Math.min(current.index + 1, current.items.length), total: current.items.length, inputs: current.items[Math.min(current.index, current.items.length - 1)] },
+    lanes: batch.lanes.map(lane => ({ flow: lane.name, site: lane.site, item: { index: Math.min(lane.index + (lane.index < lane.items.length ? 1 : 0), lane.items.length), total: lane.items.length }, counts: lane.counts, output: lane.path })),
+    counts: { succeeded: sum('succeeded'), skipped: sum('skipped'), reused: sum('reused'), retried: sum('retried') },
+    runId: batch.runId, output: current.path, startedAt: batch.startedAt, finishedAt: batch.finishedAt,
+    ...(batch.pacingUntil ? { pacingUntil: batch.pacingUntil } : {}),
     ...(batch.error ? { error: batch.error } : {}),
     ...(batch.state === 'paused' ? { next: 'The current run needs you: flows.status {runId} shows its failure or handoff. Fix it (flows.save, then flows.continue {runId, reload:true}), or skip the item with flows.cancel {runId}; flows.cancel {batchId} stops the batch.' } : {}),
   };

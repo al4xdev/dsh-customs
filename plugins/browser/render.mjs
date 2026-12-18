@@ -45,7 +45,11 @@ export function actorLine(value) {
   if (!String(value?.operation ?? '').startsWith('flows.')) return '';
   const parts = [];
   const batch = value.data?.batch;
-  if (batch) parts.push(`[bot] lote ${batch.flow}: ${batch.state}, item ${batch.item?.index}/${batch.item?.total}, ${batch.counts?.succeeded ?? 0} ok, ${batch.counts?.skipped ?? 0} pulados, ${batch.counts?.retried ?? 0} repetidos`);
+  if (batch) {
+    const lanes = batch.lanes ?? [{ flow: batch.flow, item: batch.item, counts: batch.counts }];
+    const pacing = batch.state === 'pacing' && batch.pacingUntil ? ` (aguardando ritmo até ${String(batch.pacingUntil).slice(11, 16)} UTC)` : '';
+    for (const lane of lanes) parts.push(`[bot] lote ${lane.flow}: ${batch.state}${pacing}, item ${lane.item?.index}/${lane.item?.total}, ${lane.counts?.succeeded ?? 0} ok, ${lane.counts?.skipped ?? 0} pulados, ${lane.counts?.retried ?? 0} repetidos`);
+  }
   for (const run of value.data?.runs ?? []) {
     if (!run?.actors) continue;
     parts.push(`[bot] ${run.flow}: ${run.state}, ${run.actors.flow} passos do fluxo${run.actors.agent ? ` · [agente] ${run.actors.agent} ações à mão` : ''}`);

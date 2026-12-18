@@ -54,7 +54,13 @@ export function install(ctx, profile = {}) {
         return { data: { name: saved.name, path: saved.path, steps: saved.flow.steps.length }, effects: [{ kind: 'write-flow', state: 'applied' }] };
       }
       case 'flows.run': { const run = await runner.start(args.name, args.inputs ?? {}, { keepSession: args.keepSession === true }); return { data: { runId: run.runId, state: run.state, next: 'flows.status {runId, waitMs:20000} to follow it.' }, effects: [{ kind: 'flow-run', state: 'applied' }] }; }
-      case 'flows.batch': { const batch = await runner.startBatch(args.name, args.items, { output: args.output }); return { data: { batchId: batch.batchId, state: batch.state, output: batch.path, next: 'flows.status {waitMs:25000} to follow it; it pauses only when a run needs you.' }, effects: [{ kind: 'flow-run', state: 'applied' }] }; }
+      case 'flows.batch': {
+        // The single-flow form is one lane.
+        if (!args.lanes && !(args.name && args.items)) fail('INVALID_ARGS', 'flows.batch needs lanes, or name and items.');
+        const lanes = args.lanes ?? [{ name: args.name, items: args.items, output: args.output }];
+        const batch = await runner.startBatch({ lanes, pace: args.pace, seed: args.seed });
+        return { data: { batchId: batch.batchId, state: batch.state, seed: batch.seed, output: batch.lanes[0].path, outputs: batch.lanes.map(lane => ({ flow: lane.name, site: lane.site, output: lane.path })), next: 'flows.status {waitMs:25000} to follow it; it alternates the lanes and pauses only when a run needs you.' }, effects: [{ kind: 'flow-run', state: 'applied' }] };
+      }
       case 'flows.status': { const runs = await runner.status(args.runId, args.waitMs ?? 0); const batch = args.runId ? undefined : runner.batchView(); return { data: { runs, ...(batch ? { batch } : {}) } }; }
       case 'flows.continue': { const run = await runner.resume(args.runId, { reload: args.reload === true }); return { data: { runId: run.runId, state: run.state }, effects: [{ kind: 'flow-run', state: 'applied' }] }; }
       case 'flows.cancel': {

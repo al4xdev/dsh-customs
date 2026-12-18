@@ -11,6 +11,7 @@ import { response } from '../protocol.mjs';
 import { ArtifactStore } from './artifacts.mjs';
 import { SessionManager, safeUrl } from './sessions.mjs';
 import { TargetRegistry } from './targets.mjs';
+import { humanClick, humanType, newSeed, rng } from '../humanize.mjs';
 import { CaptureManager } from './capture.mjs';
 
 const inside = (root, path) => { const part = relative(root, path); return part !== '..' && !part.startsWith(`..${sep}`) && !isAbsolute(part); };
@@ -183,8 +184,15 @@ export class BrowserRuntime {
         const bounds = element.getBoundingClientRect(), style = getComputedStyle(element);
         return { bounds: { x: bounds.x, y: bounds.y, width: bounds.width, height: bounds.height }, scroll: { scrollWidth: element.scrollWidth, scrollHeight: element.scrollHeight, clientWidth: element.clientWidth, clientHeight: element.clientHeight, scrollTop: element.scrollTop, scrollLeft: element.scrollLeft }, overflow: { x: style.overflowX, y: style.overflowY }, viewport: { width: innerWidth, height: innerHeight, deviceScaleFactor: devicePixelRatio }, coordinateSpace: 'css-viewport' };
       }) }));
-      case 'interact.click': return this.targetAction(targetRecord, args.target, target => target.click({ button: args.button, clickCount: args.clickCount, timeout: args.timeoutMs }));
-      case 'interact.fill': return this.targetAction(targetRecord, args.target, target => target.fill(args.value, { timeout: args.timeoutMs }));
+      case 'interact.click': return this.targetAction(targetRecord, args.target, async target => {
+        // humanize: curved path, a random point inside the target, log-normal pauses; it falls
+        // back to the plain click whenever the point cannot be verified as the target.
+        if (args.humanize && await humanClick({ ...this.human(targetRecord, args), handle: target, button: args.button, clickCount: args.clickCount })) return;
+        return target.click({ button: args.button, clickCount: args.clickCount, timeout: args.timeoutMs });
+      });
+      case 'interact.fill': return this.targetAction(targetRecord, args.target, target => (args.humanize
+        ? humanType({ ...this.human(targetRecord, args), handle: target, value: args.value, budgetMs: args.timeoutMs ?? this.config.limits.actionMs })
+        : target.fill(args.value, { timeout: args.timeoutMs })));
       case 'interact.select': return this.targetAction(targetRecord, args.target, target => target.selectOption(args.values, { timeout: args.timeoutMs }));
       case 'interact.check': return this.targetAction(targetRecord, args.target, target => target.setChecked(args.checked, { timeout: args.timeoutMs }));
       case 'interact.press': return this.targetAction(targetRecord, args.target, target => target.press(args.key, { timeout: args.timeoutMs }));
@@ -277,6 +285,12 @@ export class BrowserRuntime {
   point(record, point) {
     const viewport = record.page.viewportSize();
     if (!point || !Number.isFinite(point.x) || !Number.isFinite(point.y) || point.x < 0 || point.y < 0 || point.x >= viewport.width || point.y >= viewport.height) fail('INVALID_ARGS', 'Touch/pointer point must lie inside this Page’s CSS viewport.');
+  }
+  /** Page, seeded randomness and pointer memory for a humanized action on this page. */
+  human(record, args) {
+    const base = record.baseRecord ?? record;
+    base.humanState ??= {};
+    return { page: base.page, random: rng(args.humanizeSeed ?? newSeed()), sleep: ms => delay(ms), state: base.humanState };
   }
   async drag(record, args) {
     return this.targets.use(record, args.source, source => this.targets.use(record, args.destination, async destination => {

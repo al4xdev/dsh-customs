@@ -54,7 +54,7 @@ async function setup(options) {
   const store = new FlowStore(root, yaml);
   await store.save('receita', RECEITA);
   const browser = fakeBrowser(options);
-  const runner = new FlowRunner({ invoke: browser.invoke, store, config });
+  const runner = new FlowRunner({ invoke: browser.invoke, store, config, sleep: async () => {} });
   return { root, store, browser, runner };
 }
 
@@ -182,28 +182,28 @@ async function settleBatch(runner, states = ['succeeded', 'paused', 'failed', 'c
   }
   throw new Error('batch did not settle');
 }
-const lines = async path => (await readFile(path, 'utf8')).trim().split('\n').map(line => JSON.parse(line));
+const lines = async path => (await readFile(path, 'utf8')).trim().split('\n').map(line => JSON.parse(line)).filter(entry => entry.type !== 'batch');
 
 test('a batch runs every item, writes one JSON line each, and a rerun with the same output resumes', async () => {
   const { runner } = await setup();
   const items = [{ url: 'https://a.test/' }, { url: 'https://b.test/' }];
-  const batch = await runner.startBatch('receita', items, { output: 'receita-x' });
+  const batch = await runner.startBatch({ lanes: [{ name: 'receita', items: items, output: 'receita-x' }] });
   const done = await settleBatch(runner);
   assert.equal(done.state, 'succeeded');
   assert.deepEqual(done.counts, { succeeded: 2, skipped: 0, reused: 0, retried: 0 });
-  const written = await lines(batch.path);
+  const written = await lines(batch.lanes[0].path);
   assert.deepEqual(written.map(entry => [entry.inputs.url, entry.state, entry.output.situacao]), [['https://a.test/', 'succeeded', 'ATIVA'], ['https://b.test/', 'succeeded', 'ATIVA']]);
-  await runner.startBatch('receita', [...items, { url: 'https://c.test/' }], { output: 'receita-x' });
+  await runner.startBatch({ lanes: [{ name: 'receita', items: [...items, { url: 'https://c.test/' }], output: 'receita-x' }] });
   const again = await settleBatch(runner);
   assert.deepEqual(again.counts, { succeeded: 1, skipped: 0, reused: 2, retried: 0 });
-  assert.equal((await lines(batch.path)).length, 3);
-  await assert.rejects(runner.startBatch('receita', [{ nope: 1 }]), /Batch item 1/);
-  await assert.rejects(runner.startBatch('receita', items, { output: '../escape' }), { code: 'INVALID_ARGS' });
+  assert.equal((await lines(batch.lanes[0].path)).length, 3);
+  await assert.rejects(runner.startBatch({ lanes: [{ name: 'receita', items: [{ nope: 1 }] }] }), /Batch item 1/);
+  await assert.rejects(runner.startBatch({ lanes: [{ name: 'receita', items, output: '../escape' }] }), { code: 'INVALID_ARGS' });
 });
 
 test('a transient failure is retried once with a fresh session; the run log tells flow from agent', async () => {
   const { runner, browser } = await setup({ failOnce: input => input.operation === 'observe.text' });
-  await runner.startBatch('receita', [{ url: 'https://a.test/' }], { output: 'retry' });
+  await runner.startBatch({ lanes: [{ name: 'receita', items: [{ url: 'https://a.test/' }], output: 'retry' }] });
   const done = await settleBatch(runner);
   assert.equal(done.state, 'succeeded');
   assert.equal(done.counts.retried, 1);
@@ -215,7 +215,7 @@ test('a transient failure is retried once with a fresh session; the run log tell
 
 test('a handoff pauses the batch; resuming continues it, cancelling the run skips the item', async () => {
   const { runner } = await setup({ pageHas: 'captcha' });
-  const batch = await runner.startBatch('receita', [{ url: 'https://a.test/' }, { url: 'https://b.test/' }], { output: 'paused' });
+  const batch = await runner.startBatch({ lanes: [{ name: 'receita', items: [{ url: 'https://a.test/' }, { url: 'https://b.test/' }], output: 'paused' }] });
   let view = await settleBatch(runner, ['paused']);
   assert.match(view.next, /flows.continue/);
   await runner.resume(view.runId);
@@ -225,19 +225,19 @@ test('a handoff pauses the batch; resuming continues it, cancelling the run skip
   view = await settleBatch(runner, ['succeeded', 'failed', 'cancelled']);
   assert.equal(view.state, 'succeeded');
   assert.deepEqual(view.counts, { succeeded: 1, skipped: 1, reused: 0, retried: 0 });
-  assert.deepEqual((await lines(batch.path)).map(entry => entry.state), ['succeeded', 'skipped']);
+  assert.deepEqual((await lines(batch.lanes[0].path)).map(entry => entry.state), ['succeeded', 'skipped']);
 });
 
 test('cancelling a batch stops it and its current run', async () => {
   const { runner } = await setup({ pageHas: 'captcha' });
-  const batch = await runner.startBatch('receita', [{ url: 'https://a.test/' }, { url: 'https://b.test/' }], { output: 'stop' });
+  const batch = await runner.startBatch({ lanes: [{ name: 'receita', items: [{ url: 'https://a.test/' }, { url: 'https://b.test/' }], output: 'stop' }] });
   const paused = await settleBatch(runner, ['paused']);
   await runner.cancelBatch(batch.batchId);
   const view = await settleBatch(runner, ['cancelled']);
   assert.equal(view.state, 'cancelled');
   const [run] = await runner.status(paused.runId);
   assert.equal(run.state, 'cancelled');
-  await runner.startBatch('receita', [{ url: 'https://c.test/' }], { output: 'stop2' }); // a new batch is allowed after
+  await runner.startBatch({ lanes: [{ name: 'receita', items: [{ url: 'https://c.test/' }], output: 'stop2' }] }); // a new batch is allowed after
   await runner.cancelBatch(runner.batch.batchId);
 });
 
@@ -257,7 +257,7 @@ async function hooked(hook) {
       default: return { refs: {}, data: {} };
     }
   };
-  runner = new FlowRunner({ invoke, store, config });
+  runner = new FlowRunner({ invoke, store, config, sleep: async () => {} });
   return { runner, store };
 }
 const sleep = ms => new Promise(wake => setTimeout(wake, ms));
@@ -269,7 +269,7 @@ test('cancelling a batch during its retry leaves no orphan run', async () => {
     if (input.operation === 'page.navigate' && !navFailed) { navFailed = true; ctx.pageHas = 'captcha'; throw new BrowserError('TIMEOUT', 'slow'); }
     if (input.operation === 'session.close' && ++closes === 1) await r.cancelBatch(r.batch.batchId);
   });
-  await runner.startBatch('receita', [{ url: 'https://a.test/' }], { output: 'a' });
+  await runner.startBatch({ lanes: [{ name: 'receita', items: [{ url: 'https://a.test/' }], output: 'a' }] });
   await sleep(300);
   assert.equal(runner.batchView().state, 'cancelled');
   assert.equal(alive(runner).length, 0);
@@ -278,7 +278,7 @@ test('cancelling a batch during its retry leaves no orphan run', async () => {
 test('while a batch is active a manual run is refused, and a resume never runs beside another run', async () => {
   let failOnce = true;
   const { runner } = await hooked(async input => { if (input.operation === 'observe.text' && failOnce) { failOnce = false; throw new BrowserError('POLICY_DENIED', 'nope'); } });
-  await runner.startBatch('receita', [{ url: 'https://a.test/' }, { url: 'https://b.test/' }], { output: 'd' });
+  await runner.startBatch({ lanes: [{ name: 'receita', items: [{ url: 'https://a.test/' }, { url: 'https://b.test/' }], output: 'd' }] });
   const paused = await settleBatch(runner, ['paused']);
   await assert.rejects(runner.start('receita', { url: 'https://z.test/' }), /A batch is active/);
   for (let i = 0; i < 25; i++) { const run = await runner.start('receita', { url: 'https://y.test/' }, { batch: { batchId: 'fb_other' } }).catch(() => null); if (run) await settle(runner, run.runId); }
@@ -308,4 +308,104 @@ test('a cancel during the failure snapshot wins, and a reload that cannot read t
   await rm(store.path('receita'));
   await assert.rejects(runner.resume(again.runId, { reload: true }), { code: 'NOT_FOUND' });
   assert.equal(again.state, 'failed');
+});
+
+// Plan 26: lanes alternate sites, log-normal pacing, per-step chance/pause, humanize defaults.
+const SIMPLES = RECEITA.replace('description: Situacao cadastral de um CNPJ', 'description: Simples\nsite: simples');
+async function lanesSetup({ sleepReal = false, extraFlows = {} } = {}) {
+  const root = await mkdtemp(join(tmpdir(), 'flows-lanes-'));
+  const store = new FlowStore(root, yaml);
+  await store.save('receita', RECEITA);
+  await store.save('simples', SIMPLES);
+  for (const [name, source] of Object.entries(extraFlows)) await store.save(name, source);
+  const browser = fakeBrowser();
+  const clock = { now: 1_000_000, sleeps: [] };
+  const runner = new FlowRunner({ invoke: browser.invoke, store, config, now: () => clock.now, ...(sleepReal ? {} : { sleep: async ms => { clock.sleeps.push(ms); clock.now += ms; } }) });
+  return { runner, browser, clock, store };
+}
+const urls = (...names) => names.map(name => ({ url: `https://${name}.test/` }));
+
+test('lanes alternate the sites item by item and the longer lane finishes alone', async () => {
+  const { runner, browser } = await lanesSetup();
+  const batch = await runner.startBatch({ lanes: [{ name: 'receita', items: urls('r1', 'r2', 'r3'), output: 'l-r' }, { name: 'simples', items: urls('s1'), output: 'l-s' }], seed: 5 });
+  const done = await settleBatch(runner, ['succeeded', 'failed']);
+  assert.equal(done.state, 'succeeded');
+  const order = browser.calls.filter(call => call.operation === 'page.navigate').map(call => new URL(call.args.url).hostname.split('.')[0]);
+  assert.deepEqual(order, ['r1', 's1', 'r2', 'r3']);
+  assert.deepEqual(done.lanes.map(lane => [lane.flow, lane.counts.succeeded]), [['receita', 3], ['simples', 1]]);
+  const header = JSON.parse((await readFile(batch.lanes[0].path, 'utf8')).split('\n')[0]);
+  assert.deepEqual([header.type, header.seed, header.site], ['batch', 5, 'receita']);
+});
+
+test('two lanes of one site, or a bad pace, are refused before anything runs', async () => {
+  const twin = RECEITA.replace('description: Situacao cadastral de um CNPJ', 'description: outra\nsite: receita');
+  const { runner } = await lanesSetup({ extraFlows: { 'receita-dois': twin } });
+  await assert.rejects(runner.startBatch({ lanes: [{ name: 'receita', items: urls('a') }, { name: 'receita-dois', items: urls('b') }] }), /Two lanes on site "receita"/);
+  await assert.rejects(runner.startBatch({ lanes: [{ name: 'receita', items: urls('a') }], pace: { medianMs: 10, minMs: 50, maxMs: 5 } }), /minMs > maxMs/);
+  assert.equal(runner.batch, undefined);
+});
+
+test('pauses between items are seeded log-normal draws inside the pace; the hourly ceiling makes the batch wait', async () => {
+  const { runner, clock } = await lanesSetup();
+  await runner.startBatch({ lanes: [{ name: 'receita', items: urls('a', 'b', 'c') }], pace: { medianMs: 2000, sigma: 0.5, minMs: 900, maxMs: 9000 }, seed: 9 });
+  await settleBatch(runner, ['succeeded']);
+  const first = [...clock.sleeps];
+  assert.equal(first.length, 2);
+  assert.ok(first.every(ms => ms >= 900 && ms <= 9000));
+  const again = await lanesSetup();
+  await again.runner.startBatch({ lanes: [{ name: 'receita', items: urls('a', 'b', 'c') }], pace: { medianMs: 2000, sigma: 0.5, minMs: 900, maxMs: 9000 }, seed: 9 });
+  await settleBatch(again.runner, ['succeeded']);
+  assert.deepEqual(again.clock.sleeps, first, 'same seed, same pauses');
+
+  const capped = RECEITA.replace('description: Situacao cadastral de um CNPJ', 'description: capped\ndefaults: { maxPerHour: 2, minGapMs: 5000 }');
+  const slow = await lanesSetup({ extraFlows: { capped } });
+  await slow.runner.startBatch({ lanes: [{ name: 'capped', items: urls('a', 'b', 'c') }], seed: 1 });
+  await settleBatch(slow.runner, ['succeeded']);
+  assert.ok(slow.clock.sleeps.some(ms => ms > 3_500_000), `waited for the hourly window: ${slow.clock.sleeps}`);
+});
+
+test('cancelling during a long pause stops the batch at once', async () => {
+  const { runner } = await lanesSetup({ sleepReal: true });
+  const batch = await runner.startBatch({ lanes: [{ name: 'receita', items: urls('a', 'b') }], pace: { medianMs: 60000, minMs: 60000, maxMs: 60000 } });
+  await settleBatch(runner, ['running'], view => view.counts.succeeded === 1);
+  const t0 = Date.now();
+  await runner.cancelBatch(batch.batchId);
+  const view = await settleBatch(runner, ['cancelled']);
+  assert.equal(view.counts.succeeded, 1);
+  await sleep(50);
+  assert.ok(Date.now() - t0 < 1000);
+  assert.equal(runner.waiters.size, 0, 'no sleeper left behind');
+});
+
+test('per-step chance and pause, and humanize defaults reaching click and fill', async () => {
+  const flow = `
+site: humano
+defaults: { humanize: true }
+steps:
+  - op: session.open
+  - op: page.navigate
+    args: { url: "https://home.test/" }
+    chance: 0.5
+  - op: interact.fill
+    args: { target: { kind: role, role: textbox, name: "" }, value: "123" }
+    pause: { medianMs: 400, minMs: 200, maxMs: 900 }
+  - op: interact.click
+    args: { target: { kind: role, role: button, name: Ok } }
+    humanize: false
+`;
+  const { runner, browser, clock } = await lanesSetup({ extraFlows: { humano: flow } });
+  const skipped = [];
+  for (let seed = 1; seed <= 20; seed++) {
+    const run = await runner.start('humano', {}, { seed });
+    await settle(runner, run.runId);
+    skipped.push(run.log.some(entry => entry.skipped === 'CHANCE'));
+  }
+  assert.ok(skipped.includes(true) && skipped.includes(false), 'chance sometimes runs the step, sometimes not');
+  assert.ok(clock.sleeps.filter(ms => ms >= 200 && ms <= 900).length >= 20, 'pause before the fill, every run');
+  const fill = browser.calls.find(call => call.operation === 'interact.fill');
+  assert.equal(fill.args.humanize, true);
+  assert.ok(Number.isInteger(fill.args.humanizeSeed));
+  const click = browser.calls.find(call => call.operation === 'interact.click');
+  assert.equal(click.args.humanize, undefined, 'a step can turn humanize off');
+  assert.ok(checkFlow({ steps: [{ op: 'page.wait', chance: 2 }], defaults: { pace: { sigma: 1 } } }).some(p => /chance/.test(p)));
 });
