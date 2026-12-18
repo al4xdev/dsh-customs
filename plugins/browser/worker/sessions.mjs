@@ -59,7 +59,7 @@ export class SessionManager {
     if (!record || record.page.isClosed()) fail('PAGE_NOT_FOUND', 'Owned live page was not found.');
     return record;
   }
-  async contextOptions(args = {}) {
+  async contextOptions(args = {}, engine = 'chromium') {
     const library = await this.library();
     const emulation = args.emulation ?? {};
     let descriptor = {};
@@ -81,11 +81,13 @@ export class SessionManager {
     const downloads = args.downloads === true || args.acceptDownloads === true;
     if (downloads && !this.config.allowDownloads) fail('POLICY_DENIED', 'Downloads are disabled by browser policy.');
     options.acceptDownloads = downloads;
-    // Look like a regular Brazilian Chrome: hCaptcha and the Receita portals weigh locale,
+    // Look like a regular Brazilian browser: hCaptcha and the Receita portals weigh locale,
     // timezone, UA and Accept-Language when they decide a session is a bot. Emulation args win.
+    // The Chrome UA only on Chromium: on Firefox a Chrome UA contradicts every other signal, and
+    // its own UA is already a real Firefox's.
     options.locale ??= 'pt-BR';
     options.timezoneId ??= 'America/Sao_Paulo';
-    options.userAgent ??= 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36';
+    if (engine === 'chromium') options.userAgent ??= 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36';
     options.extraHTTPHeaders = { 'Accept-Language': 'pt-BR,pt;q=0.9,en;q=0.8', ...options.extraHTTPHeaders };
     return options;
   }
@@ -112,7 +114,9 @@ export class SessionManager {
       // Without this the browser announces navigator.webdriver = true, and portals with bot
       // detection (Receita's hCaptcha token check) answer "Comportamento de Robô" even in a
       // visible window with a real human clicking.
-      launch.args = ['--disable-blink-features=AutomationControlled'];
+      // Firefox has no Blink flag: the same signal is its dom.webdriver.enabled preference.
+      if (engine === 'chromium') launch.args = ['--disable-blink-features=AutomationControlled'];
+      if (engine === 'firefox') launch.firefoxUserPrefs = { 'dom.webdriver.enabled': false };
       const launchTemp = engine === 'chromium' && !headless ? shortTempDir() : null;
       if (launchTemp) launch.env = { ...process.env, TMPDIR: launchTemp };
       let browser;
@@ -143,7 +147,7 @@ export class SessionManager {
     }
     const engine = args.engine ?? 'chromium';
     const headless = args.headless !== false;
-    const options = await this.contextOptions(args);
+    const options = await this.contextOptions(args, engine);
     if (engine === 'firefox' && options.isMobile) fail('UNSUPPORTED_CAPABILITY', 'Firefox does not support mobile context emulation.');
     const browser = await this.ensureBrowser(engine, headless);
     const session = { sessionId: `bs_${randomUUID()}`, generation: 1, state: 'starting', context: null, pages: new Map(), settings: { engine, headless, ...options }, originalArgs: structuredClone(args), captures: new Set(), pendingActions: new Set(), idleTimer: null };
