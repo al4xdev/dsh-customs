@@ -115,7 +115,9 @@ function semanticArgs(request, descriptor, config) {
     if (args.downloads && !config.allowDownloads) fail('POLICY_DENIED', 'Downloads are administratively disabled.');
     if (args.headless === false && !config.allowHeaded) fail('POLICY_DENIED', 'Visible browser windows are administratively disabled.');
     if (args.profile === 'agent' && !config.agentProfile) fail('POLICY_DENIED', 'The persistent agent profile is administratively disabled.');
-    if (args.profile === 'agent' && (args.engine ?? 'chromium') !== 'chromium') fail('UNSUPPORTED_CAPABILITY', 'The agent profile is verified for chromium only.');
+    // The agent profile is a Playwright storage state (cookies, localStorage): the same JSON on
+    // Chromium and Firefox. WebKit stays out until it is tried.
+    if (args.profile === 'agent' && !['chromium', 'firefox'].includes(args.engine ?? 'chromium')) fail('UNSUPPORTED_CAPABILITY', 'The agent profile is verified for chromium and firefox only.');
     const emulation = args.emulation;
     if (emulation?.viewport) {
       checkBudget(emulation.viewport.width, config.limits.viewportWidth, 'Viewport width');
