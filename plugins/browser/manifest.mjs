@@ -133,13 +133,15 @@ add('artifacts.export', 'Authorize one destination and exclusively publish a fin
 // job through the same validated operations. See flows.mjs and README "Saved flows".
 const flowName = string(64, { pattern: '^[a-z0-9][a-z0-9-]{0,63}$' });
 const runId = string(80, { pattern: '^fr_[a-z0-9-]{8,72}$' });
+const batchId = string(80, { pattern: '^fb_[a-z0-9-]{8,72}$' });
 add('flows.list', 'List the saved flows of this workspace (.dsh/browser-flows/*.yml): name, description, inputs.', empty, data({ flows: array(data(), 200), directory: string(4096) }, ['flows']), { requiresSession: false, effects: ['discovery'] });
 add('flows.get', 'Read one saved flow: its YAML source and parsed inputs/steps. Edit by sending the whole YAML back to flows.save.', object({ name: flowName }, ['name']), data({ name: string(64), source: string(65536), flow: data() }, ['name', 'source']), { requiresSession: false, effects: ['discovery'] });
 add('flows.save', 'Create or replace a saved flow from YAML: steps are curated browser operations (op + args, {{inputs.x}} / {{out.x}} templates), optional extract, retry, and handoff steps that call the owner for a captcha/login. No code. Validated before writing.', object({ name: flowName, content: string(65536, { minLength: 1 }) }, ['name', 'content']), data({ name: string(64), path: string(4096), steps: integer(0, 500) }, ['name', 'steps']), { requiresSession: false, effects: ['write-flow'] });
 add('flows.run', 'Start a saved flow as a background job and return its runId at once. Follow it with flows.status (waitMs blocks until it changes). On failure the session stays open: fix the YAML with flows.save, then flows.continue {reload:true} resumes at the failed step.', object({ name: flowName, inputs: data(), keepSession: boolean }, ['name']), data({ runId, state: string(32) }, ['runId', 'state']), { requiresSession: false, effects: ['mutate-page'] });
-add('flows.status', 'State of one flow run (or the recent runs without runId): step, output, log tail, failure with page snapshot, or the pending handoff. waitMs (<= 25000) waits for a change first.', object({ runId, waitMs: integer(0, 25000) }), data({ runs: array(data(), 20) }), { requiresSession: false, effects: ['discovery'], defaults: { waitMs: 0 } });
+add('flows.batch', 'Run one saved flow over a list of inputs as a background job (the RPA batch). Each item is an ordinary run; a transient failure is retried once with a fresh session, anything else or a handoff pauses the batch for you. Every finished item is one JSON line in .dsh/browser-flows/batches/<output>.jsonl; the same output resumes, skipping items already succeeded. Follow with flows.status.', object({ name: flowName, items: array(data(), 200), output: flowName }, ['name', 'items']), data({ batchId, state: string(32), output: string(4096) }, ['batchId', 'state']), { requiresSession: false, effects: ['mutate-page'] });
+add('flows.status', 'State of one flow run (or the recent runs and the latest batch without runId): step, output, actors (flow = bot, agent = by hand), log tail, failure with page snapshot, or the pending handoff. waitMs (<= 25000) waits for a change first.', object({ runId, waitMs: integer(0, 25000) }), data({ runs: array(data(), 20), batch: data() }), { requiresSession: false, effects: ['discovery'], defaults: { waitMs: 0 } });
 add('flows.continue', 'Resume a run waiting on the owner (after they solved the captcha/login) or a failed run whose session is still open. reload:true re-reads the flow file first, so an edited step is retried.', object({ runId, reload: boolean }, ['runId']), data({ runId, state: string(32) }, ['runId', 'state']), { requiresSession: false, effects: ['mutate-page'] });
-add('flows.cancel', 'Stop a run and close its session.', object({ runId }, ['runId']), data({ runId, state: string(32) }, ['runId', 'state']), { requiresSession: false, effects: ['mutate-page'] });
+add('flows.cancel', 'Stop a run and close its session (inside a batch: skip that item), or stop a whole batch with batchId.', object({ runId, batchId }), data({ runId, state: string(32) }, ['runId', 'state']), { requiresSession: false, effects: ['mutate-page'] });
 
 for (const [operation, description, input, effects] of [
   ['advanced.pdf', 'PDF is an extra requiring a separately verified public adapter.', empty, ['write-managed-artifact']],
@@ -204,7 +206,7 @@ export function operationExample(descriptor, config = DEFAULT_CONFIG) {
     'interact.press': { key: 'Enter' }, 'mobile.tap': { point: { x: 0, y: 0 } },
     'emulate.media': { reducedMotion: 'reduce' },
     // Flow names and run ids are patterned; a placeholder like '<name>' would not validate.
-    'flows.get': { name: 'receita-cnpj' }, 'flows.run': { name: 'receita-cnpj', inputs: { cnpj: '00000000000191' } },
+    'flows.get': { name: 'receita-cnpj' }, 'flows.run': { name: 'receita-cnpj', inputs: { cnpj: '00000000000191' } }, 'flows.batch': { name: 'receita-cnpj', items: [{ cnpj: '00000000000191' }], output: 'receita-hml' },
     'flows.save': { name: 'receita-cnpj', content: 'steps:\n  - op: session.open\n' },
     'flows.continue': { runId: 'fr_00000000-from-flows-run' }, 'flows.cancel': { runId: 'fr_00000000-from-flows-run' },
   };

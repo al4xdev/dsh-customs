@@ -28,6 +28,14 @@ const MAX_STEPS = 500;
 const MAX_RUNS = 20;
 const LOG_TAIL = 200;
 const HANDOFF_WAIT_MS = 30 * 60 * 1000;
+// Batches: one flow over a list of inputs, results as JSON lines under the flows directory.
+export const BATCH_DIR = 'batches';
+const MAX_BATCH_ITEMS = 200;
+const BATCH_PAUSE_MS = 1000;
+// Failures worth one automatic retry with a fresh session (a widget that did not load, a slow
+// page). Anything else pauses the batch for the agent at once.
+const TRANSIENT = new Set(['TIMEOUT', 'DEADLINE_EXCEEDED', 'TARGET_NOT_FOUND', 'EXTRACT_FAILED', 'BACKEND_UNAVAILABLE', 'WORKER_DISCONNECTED', 'STALE_HANDLE', 'STALE_SNAPSHOT']);
+const itemKey = inputs => JSON.stringify(Object.keys(inputs).sort().map(name => [name, String(inputs[name])]));
 
 /**
  * Operations a step may name. Session/page ids are filled in by the runner. Left out on purpose:
@@ -221,6 +229,108 @@ export class FlowRunner {
     this.invoke = invoke; this.store = store; this.config = config;
     this.runs = new Map();
     this.waiters = new Set();
+    this.batch = undefined;
+  }
+
+  /** Resolves when the run's state satisfies `done`; every state change goes through changed(). */
+  async until(run, done) {
+    while (!done(run.state)) await new Promise(wake => this.waiters.add(wake));
+    return run.state;
+  }
+
+  batchPath(output) {
+    if (!NAME.test(output)) fail('INVALID_ARGS', 'Batch output must match ^[a-z0-9][a-z0-9-]{0,63}$ (a file name, no path).');
+    return join(this.store.dir, BATCH_DIR, `${output}.jsonl`);
+  }
+
+  /**
+   * One saved flow over a list of inputs, as a background job. Each item is an ordinary run
+   * (same log, actors, handoff). A transient failure is retried once with a fresh session; any
+   * other failure, or a handoff, pauses the batch: the agent fixes the run (flows.continue) or
+   * skips the item (flows.cancel {runId}). Each finished item is one JSON line in `output`; a
+   * new batch with the same output skips the items already succeeded there, so it resumes.
+   */
+  async startBatch(name, items, { output } = {}) {
+    if (!Array.isArray(items) || !items.length || items.length > MAX_BATCH_ITEMS) fail('INVALID_ARGS', `A batch takes 1 to ${MAX_BATCH_ITEMS} items.`);
+    const { flow } = await this.store.get(name);
+    const checked = items.map((item, index) => {
+      try { return checkInputs(flow, item ?? {}); }
+      catch (error) { fail('INVALID_ARGS', `Batch item ${index + 1}: ${error.message}`); }
+    });
+    if (this.batch && ['running', 'paused'].includes(this.batch.state)) fail('INVALID_STATE', 'A batch is already active for this agent; follow it with flows.status or stop it with flows.cancel {batchId}.');
+    if ([...this.runs.values()].some(run => ['running', 'waiting_human'].includes(run.state))) fail('INVALID_STATE', 'A flow run is active for this agent; finish or cancel it before a batch.');
+    const path = this.batchPath(output ?? name);
+    const done = new Set();
+    try {
+      for (const line of (await readFile(path, 'utf8')).split('\n')) {
+        if (!line.trim()) continue;
+        try { const entry = JSON.parse(line); if (entry.state === 'succeeded' && entry.inputs) done.add(itemKey(entry.inputs)); } catch { /* a torn last line */ }
+      }
+    } catch (error) { if (error.code !== 'ENOENT') throw error; }
+    const batch = {
+      batchId: `fb_${randomUUID()}`, name, items: checked, path, state: 'running', index: 0,
+      counts: { succeeded: 0, skipped: 0, reused: 0, retried: 0 }, runId: undefined,
+      startedAt: new Date().toISOString(), finishedAt: undefined, error: undefined,
+    };
+    this.batch = batch;
+    void this.driveBatch(batch, done);
+    return batch;
+  }
+
+  async driveBatch(batch, done) {
+    try {
+      await mkdir(join(this.store.dir, BATCH_DIR), { recursive: true });
+      for (; batch.index < batch.items.length; batch.index++) {
+        if (batch.state === 'cancelled') return;
+        const item = batch.items[batch.index];
+        if (done.has(itemKey(item))) { batch.counts.reused += 1; continue; }
+        let run;
+        for (let attempt = 0; ; attempt++) {
+          run = await this.start(batch.name, item);
+          run.batchId = batch.batchId;
+          batch.runId = run.runId; this.changed();
+          await this.until(run, state => state !== 'running');
+          if (run.state === 'failed' && attempt === 0 && TRANSIENT.has(run.failure?.code) && batch.state !== 'cancelled') {
+            batch.counts.retried += 1;
+            await this.cancel(run.runId);
+            continue;
+          }
+          break;
+        }
+        // Paused while the run waits on a person or on the agent's fix.
+        while (['failed', 'waiting_human'].includes(run.state) && batch.state !== 'cancelled') {
+          batch.state = 'paused'; this.changed();
+          await this.until(run, state => !['failed', 'waiting_human'].includes(state));
+          await this.until(run, state => state !== 'running');
+        }
+        if (batch.state === 'cancelled') return;
+        batch.state = 'running';
+        const succeeded = run.state === 'succeeded';
+        batch.counts[succeeded ? 'succeeded' : 'skipped'] += 1;
+        const entry = { at: new Date().toISOString(), flow: batch.name, inputs: item, state: succeeded ? 'succeeded' : 'skipped', runId: run.runId, ...(succeeded ? { output: run.out } : { failure: run.failure ? { code: run.failure.code, message: run.failure.message.slice(0, 500) } : { code: 'CANCELLED' } }) };
+        await appendFile(batch.path, `${JSON.stringify(entry)}\n`);
+        this.changed();
+        if (batch.index + 1 < batch.items.length) await new Promise(wake => setTimeout(wake, BATCH_PAUSE_MS));
+      }
+      batch.state = 'succeeded';
+    } catch (error) {
+      if (batch.state !== 'cancelled') { batch.state = 'failed'; batch.error = String(error.message).slice(0, 500); }
+    } finally {
+      batch.finishedAt ??= new Date().toISOString();
+      this.changed();
+    }
+  }
+
+  async cancelBatch(batchId) {
+    const batch = this.batch;
+    if (!batch || batch.batchId !== batchId) fail('NOT_FOUND', 'No batch with this batchId (only the latest batch is kept).');
+    if (['running', 'paused'].includes(batch.state)) {
+      batch.state = 'cancelled'; batch.finishedAt = new Date().toISOString();
+      const run = batch.runId && this.runs.get(batch.runId);
+      if (run && ['running', 'waiting_human', 'failed'].includes(run.state)) await this.cancel(run.runId);
+      this.changed();
+    }
+    return batch;
   }
 
   changed() { for (const wake of this.waiters) wake(); this.waiters.clear(); }
@@ -420,7 +530,8 @@ export class FlowRunner {
 
   async status(runId, waitMs = 0) {
     const pick = () => (runId ? [this.get(runId)] : [...this.runs.values()].slice(-MAX_RUNS));
-    if (waitMs > 0 && pick().some(run => run.state === 'running')) {
+    const busy = () => pick().some(run => run.state === 'running') || (!runId && this.batch?.state === 'running');
+    if (waitMs > 0 && busy()) {
       await new Promise(wake => {
         const timer = setTimeout(done, waitMs);
         function done() { clearTimeout(timer); wake(); }
@@ -429,6 +540,8 @@ export class FlowRunner {
     }
     return pick().map(view);
   }
+
+  batchView() { return this.batch ? batchView(this.batch) : undefined; }
 
   dispose() { for (const run of this.runs.values()) { clearTimeout(run.handoffTimer); if (run.state === 'running') run.controller.abort(); } }
 }
@@ -443,6 +556,19 @@ export function view(run) {
     output: run.out, sessionId: run.sessionId, startedAt: run.startedAt, finishedAt: run.finishedAt,
     ...(run.handoff ? { handoff: { ...run.handoff, next: 'Ask the owner (ask_user_question) to solve it in the visible window, then flows.continue {runId}.' } } : {}),
     ...(run.failure ? { failure: run.failure } : {}),
+    // Who did what in this run: the saved flow (bot) or the agent by hand (self-healing).
+    actors: run.log.reduce((count, entry) => { count[entry.actor === 'agent' ? 'agent' : 'flow'] += 1; return count; }, { flow: 0, agent: 0 }),
+    ...(run.batchId ? { batchId: run.batchId } : {}),
     log: run.log.slice(-20),
+  };
+}
+
+export function batchView(batch) {
+  return {
+    batchId: batch.batchId, flow: batch.name, state: batch.state,
+    item: { index: Math.min(batch.index + 1, batch.items.length), total: batch.items.length, inputs: batch.items[Math.min(batch.index, batch.items.length - 1)] },
+    counts: batch.counts, runId: batch.runId, output: batch.path, startedAt: batch.startedAt, finishedAt: batch.finishedAt,
+    ...(batch.error ? { error: batch.error } : {}),
+    ...(batch.state === 'paused' ? { next: 'The current run needs you: flows.status {runId} shows its failure or handoff. Fix it (flows.save, then flows.continue {runId, reload:true}), or skip the item with flows.cancel {runId}; flows.cancel {batchId} stops the batch.' } : {}),
   };
 }

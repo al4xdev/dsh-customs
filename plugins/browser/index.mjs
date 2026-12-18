@@ -1,5 +1,5 @@
 import { BrowserBroker } from './broker.mjs';
-import { BrowserError } from './errors.mjs';
+import { BrowserError, fail } from './errors.mjs';
 import { ROOT_SCHEMA, OUTPUT_SCHEMA, response } from './protocol.mjs';
 import { catalogRevision, helpCatalog, describeOperation } from './manifest.mjs';
 import { validateCall, validateOutput } from './validation.mjs';
@@ -7,7 +7,7 @@ import { normalizeConfig } from './config.mjs';
 import { dependencyStatus, loadRuntime } from './deps.mjs';
 import { nativeFailure } from './host.mjs';
 import { admitImages, renderBrowser } from './render.mjs';
-import { FlowRunner, FlowStore, view } from './flows.mjs';
+import { FlowRunner, FlowStore, batchView, view } from './flows.mjs';
 
 export const name = 'alex-browser';
 export const inject = ['tools'];
@@ -54,9 +54,14 @@ export function install(ctx, profile = {}) {
         return { data: { name: saved.name, path: saved.path, steps: saved.flow.steps.length }, effects: [{ kind: 'write-flow', state: 'applied' }] };
       }
       case 'flows.run': { const run = await runner.start(args.name, args.inputs ?? {}, { keepSession: args.keepSession === true }); return { data: { runId: run.runId, state: run.state, next: 'flows.status {runId, waitMs:20000} to follow it.' }, effects: [{ kind: 'flow-run', state: 'applied' }] }; }
-      case 'flows.status': return { data: { runs: await runner.status(args.runId, args.waitMs ?? 0) } };
+      case 'flows.batch': { const batch = await runner.startBatch(args.name, args.items, { output: args.output }); return { data: { batchId: batch.batchId, state: batch.state, output: batch.path, next: 'flows.status {waitMs:25000} to follow it; it pauses only when a run needs you.' }, effects: [{ kind: 'flow-run', state: 'applied' }] }; }
+      case 'flows.status': { const runs = await runner.status(args.runId, args.waitMs ?? 0); const batch = args.runId ? undefined : runner.batchView(); return { data: { runs, ...(batch ? { batch } : {}) } }; }
       case 'flows.continue': { const run = await runner.resume(args.runId, { reload: args.reload === true }); return { data: { runId: run.runId, state: run.state }, effects: [{ kind: 'flow-run', state: 'applied' }] }; }
-      case 'flows.cancel': { const run = await runner.cancel(args.runId); return { data: view(run), effects: [{ kind: 'flow-run', state: 'applied' }] }; }
+      case 'flows.cancel': {
+        if (args.batchId) { const batch = await runner.cancelBatch(args.batchId); return { data: batchView(batch), effects: [{ kind: 'flow-run', state: 'applied' }] }; }
+        if (!args.runId) fail('INVALID_ARGS', 'flows.cancel needs runId or batchId.');
+        const run = await runner.cancel(args.runId); return { data: view(run), effects: [{ kind: 'flow-run', state: 'applied' }] };
+      }
       default: throw new BrowserError('UNKNOWN_OPERATION', 'Unknown flows operation.');
     }
   };

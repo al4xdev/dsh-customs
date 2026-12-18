@@ -173,3 +173,70 @@ test('inputs are checked against the declaration', async () => {
   await assert.rejects(runner.start('receita', {}), /input "url" is required/);
   await assert.rejects(runner.start('receita', { url: 'x', other: 1 }), /Unknown flow inputs: other/);
 });
+
+async function settleBatch(runner, states = ['succeeded', 'paused', 'failed', 'cancelled'], also = () => true) {
+  for (let i = 0; i < 1000; i++) {
+    const batch = runner.batchView();
+    if (batch && states.includes(batch.state) && also(batch)) return batch;
+    await new Promise(wake => setTimeout(wake, 5));
+  }
+  throw new Error('batch did not settle');
+}
+const lines = async path => (await readFile(path, 'utf8')).trim().split('\n').map(line => JSON.parse(line));
+
+test('a batch runs every item, writes one JSON line each, and a rerun with the same output resumes', async () => {
+  const { runner } = await setup();
+  const items = [{ url: 'https://a.test/' }, { url: 'https://b.test/' }];
+  const batch = await runner.startBatch('receita', items, { output: 'receita-x' });
+  const done = await settleBatch(runner);
+  assert.equal(done.state, 'succeeded');
+  assert.deepEqual(done.counts, { succeeded: 2, skipped: 0, reused: 0, retried: 0 });
+  const written = await lines(batch.path);
+  assert.deepEqual(written.map(entry => [entry.inputs.url, entry.state, entry.output.situacao]), [['https://a.test/', 'succeeded', 'ATIVA'], ['https://b.test/', 'succeeded', 'ATIVA']]);
+  await runner.startBatch('receita', [...items, { url: 'https://c.test/' }], { output: 'receita-x' });
+  const again = await settleBatch(runner);
+  assert.deepEqual(again.counts, { succeeded: 1, skipped: 0, reused: 2, retried: 0 });
+  assert.equal((await lines(batch.path)).length, 3);
+  await assert.rejects(runner.startBatch('receita', [{ nope: 1 }]), /Batch item 1/);
+  await assert.rejects(runner.startBatch('receita', items, { output: '../escape' }), { code: 'INVALID_ARGS' });
+});
+
+test('a transient failure is retried once with a fresh session; the run log tells flow from agent', async () => {
+  const { runner, browser } = await setup({ failOnce: input => input.operation === 'observe.text' });
+  await runner.startBatch('receita', [{ url: 'https://a.test/' }], { output: 'retry' });
+  const done = await settleBatch(runner);
+  assert.equal(done.state, 'succeeded');
+  assert.equal(done.counts.retried, 1);
+  assert.equal(browser.calls.filter(call => call.operation === 'session.open').length, 2);
+  const [run] = await runner.status(done.runId);
+  assert.deepEqual(run.actors, { flow: run.log.length, agent: 0 });
+  assert.equal(run.batchId, done.batchId);
+});
+
+test('a handoff pauses the batch; resuming continues it, cancelling the run skips the item', async () => {
+  const { runner } = await setup({ pageHas: 'captcha' });
+  const batch = await runner.startBatch('receita', [{ url: 'https://a.test/' }, { url: 'https://b.test/' }], { output: 'paused' });
+  let view = await settleBatch(runner, ['paused']);
+  assert.match(view.next, /flows.continue/);
+  await runner.resume(view.runId);
+  view = await settleBatch(runner, ['paused'], batch => batch.item.index === 2);
+  assert.equal(view.item.index, 2);
+  await runner.cancel(view.runId);
+  view = await settleBatch(runner, ['succeeded', 'failed', 'cancelled']);
+  assert.equal(view.state, 'succeeded');
+  assert.deepEqual(view.counts, { succeeded: 1, skipped: 1, reused: 0, retried: 0 });
+  assert.deepEqual((await lines(batch.path)).map(entry => entry.state), ['succeeded', 'skipped']);
+});
+
+test('cancelling a batch stops it and its current run', async () => {
+  const { runner } = await setup({ pageHas: 'captcha' });
+  const batch = await runner.startBatch('receita', [{ url: 'https://a.test/' }, { url: 'https://b.test/' }], { output: 'stop' });
+  const paused = await settleBatch(runner, ['paused']);
+  await runner.cancelBatch(batch.batchId);
+  const view = await settleBatch(runner, ['cancelled']);
+  assert.equal(view.state, 'cancelled');
+  const [run] = await runner.status(paused.runId);
+  assert.equal(run.state, 'cancelled');
+  await runner.startBatch('receita', [{ url: 'https://c.test/' }], { output: 'stop2' }); // a new batch is allowed after
+  await runner.cancelBatch(runner.batch.batchId);
+});
