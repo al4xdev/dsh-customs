@@ -1,4 +1,7 @@
 import { randomUUID } from 'node:crypto';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { loadRuntime } from '../deps.mjs';
 import { fail } from '../errors.mjs';
 
@@ -7,6 +10,20 @@ export function safeUrl(value) {
   try { const url = new URL(value); url.username = ''; url.password = ''; url.search = ''; url.hash = ''; return url.toString().slice(0, 4096); }
   catch { return String(value ?? '').slice(0, 4096); }
 }
+// Headed Chromium binds its ProcessSingleton socket at $TMPDIR/org.chromium.Chromium.XXXXXX/SingletonSocket.
+// The broker's TMPDIR (<cache>/dsh-browser/runtime/bo_<uuid>/tmp) pushes that past the 108-byte
+// sun_path limit and Chromium aborts with "Socket path too long" (headless shell has no singleton).
+// So a headed launch gets a short private TMPDIR of its own, removed when the browser goes away.
+const SUN_PATH_MAX = 107;
+export function shortTempDir(current = tmpdir(), bases = ['/tmp', process.env.XDG_RUNTIME_DIR]) {
+  if (join(current, 'org.chromium.Chromium.XXXXXX', 'SingletonSocket').length <= SUN_PATH_MAX) return null;
+  for (const base of bases) {
+    if (!base) continue;
+    try { return mkdtempSync(join(base, 'dshb-')); } catch { /* not writable here: try the next base */ }
+  }
+  return null;
+}
+const removeTempDir = dir => { if (dir) try { rmSync(dir, { recursive: true, force: true }); } catch { /* best effort */ } };
 const contextKeys = ['viewport', 'screen', 'deviceScaleFactor', 'isMobile', 'hasTouch', 'userAgent', 'locale', 'timezoneId', 'colorScheme', 'reducedMotion', 'offline'];
 
 export class SessionManager {
@@ -86,7 +103,12 @@ export class SessionManager {
       if (!browserType || !['chromium', 'firefox', 'webkit'].includes(engine)) fail('UNSUPPORTED_CAPABILITY', 'Browser engine is not available.');
       const launch = { headless };
       if (engine === 'chromium') launch.chromiumSandbox = true;
-      const browser = await browserType.launch(launch);
+      const launchTemp = engine === 'chromium' && !headless ? shortTempDir() : null;
+      if (launchTemp) launch.env = { ...process.env, TMPDIR: launchTemp };
+      let browser;
+      try { browser = await browserType.launch(launch); }
+      catch (error) { removeTempDir(launchTemp); throw error; }
+      browser.on('disconnected', () => removeTempDir(launchTemp));
       if (this.stopping) { await browser.close(); fail('BACKEND_UNAVAILABLE', 'Browser runtime closed during startup.'); }
       this.browser = browser;
       this.browserSettings = { engine, headless };

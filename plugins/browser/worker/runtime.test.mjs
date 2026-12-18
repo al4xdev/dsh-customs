@@ -1,11 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, writeFile, readFile, symlink, readdir } from 'node:fs/promises';
+import { mkdir, mkdtemp, writeFile, readFile, symlink, readdir, rm } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { randomUUID, createHash } from 'node:crypto';
 import { createServer } from 'node:http';
 import { setTimeout as delay } from 'node:timers/promises';
 import { BrowserRuntime } from './runtime.mjs';
+import { shortTempDir } from './sessions.mjs';
 import { ArtifactStore } from './artifacts.mjs';
 import { imageDimensions } from './capture.mjs';
 import { catalogRevision, CATALOG_REVISION } from '../manifest.mjs';
@@ -512,4 +513,16 @@ test('agent profile carries cookies from one session into the next and stays out
   await call('page.navigate', { url, waitUntil: 'load' }, refs2);
   const snapshot = await call('observe.snapshot', {}, refs2);
   assert.match(JSON.stringify(snapshot.data), /cleared/);
+});
+
+// Regression: headed Chromium aborted with "Socket path too long" under the broker's deep TMPDIR.
+test('headed Chromium gets a short TMPDIR only when the singleton socket would overflow sun_path', async () => {
+  assert.equal(shortTempDir('/tmp', ['/tmp']), null);
+  const base = await mkdtemp('/tmp/sp-');
+  const deep = `/home/someone/.cache/dsh-browser/runtime/bo_${randomUUID()}/tmp`;
+  const dir = shortTempDir(deep, ['/nonexistent-base', base]);
+  assert.ok(dir?.startsWith(`${base}/dshb-`));
+  assert.ok(join(dir, 'org.chromium.Chromium.XXXXXX', 'SingletonSocket').length <= 107);
+  assert.equal(shortTempDir(deep, ['/nonexistent-base']), null);
+  await rm(base, { recursive: true, force: true });
 });
